@@ -20,7 +20,7 @@ import { renderSegment } from '../cats/services/context/prompt-template-loader.j
 import type { InvocationContext, StaticIdentityOptions } from '../cats/services/context/SystemPromptBuilder.js';
 import { buildConciergePromptLines } from '../concierge/ConciergePromptSection.js';
 import { buildReviewChecklistSection } from '../cats/services/context/SystemPromptBuilder.js';
-import { buildReviewDiffSection, getPreparedReviewContext } from '../community/github/GitHubPrDiff.js';
+import { buildReviewDiffSection, buildSecretLeaksSection, getPreparedReviewContext } from '../community/github/GitHubPrDiff.js';
 import { catHasRole } from '../../config/cat-config-loader.js';
 import { assembleForSession, assembleForTurn } from './assemble-bridge.js';
 import { HookPipeline, type PipelineResult } from './HookPipeline.js';
@@ -217,6 +217,14 @@ export function buildInvocationContextViaHookPipeline(context: InvocationContext
       if (context.reviewContext.depSection && context.reviewContext.depSection.length > 0) {
         additions.push({ hookId: 'review-deps-f-review', content: context.reviewContext.depSection, order: 1765 });
       }
+      const secretFindings = context.reviewContext.secretFindings ?? [];
+      if (secretFindings.length > 0) {
+        additions.push({
+          hookId: 'review-secret-leaks-f-review',
+          content: buildSecretLeaksSection(secretFindings),
+          order: 1770,
+        });
+      }
     } else if (context.reviewSubject) {
       // 编排层经 reviewSubject 异步预取并写入缓存的 diff（优先于 reviewContext 的回退分支）。
       const rc = getPreparedReviewContext(context.reviewSubject);
@@ -231,6 +239,14 @@ export function buildInvocationContextViaHookPipeline(context: InvocationContext
       }
       if (rc?.depSection && rc.depSection.length > 0) {
         additions.push({ hookId: 'review-deps-f-review', content: rc.depSection, order: 1765 });
+      }
+      const subjectSecretFindings = rc?.secretFindings ?? [];
+      if (subjectSecretFindings.length > 0) {
+        additions.push({
+          hookId: 'review-secret-leaks-f-review',
+          content: buildSecretLeaksSection(subjectSecretFindings),
+          order: 1770,
+        });
       }
     }
     if (additions.length > 0) {

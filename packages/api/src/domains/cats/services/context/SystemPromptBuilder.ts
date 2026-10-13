@@ -8,6 +8,7 @@
 import type {
   CatConfig,
   CatId,
+  CodeReviewFinding,
   CompiledPackBlocks,
   ConciergeConfig,
   CrossThreadCoordination,
@@ -42,7 +43,7 @@ import type {
 import { loadCompiledGovernanceL0, loadCompiledGovernanceL0Sync } from './governance-l0.js';
 import { loadMcpToolsSection, loadWorkflowTriggers } from './prompt-template-loader.js';
 import { RICH_BLOCK_SHORT } from './rich-block-rules.js';
-import { buildReviewDiffSection, getPreparedReviewContext, type ReviewSubject } from '../../../community/github/GitHubPrDiff.js';
+import { buildReviewDiffSection, buildSecretLeaksSection, getPreparedReviewContext, type ReviewSubject } from '../../../community/github/GitHubPrDiff.js';
 
 // L0-budget-defense PR-B-impl (ADR-038 件套 ④): staging is wired in
 // invoke-single-cat (mirrors F225 contextHintPrefix), NOT here. See note
@@ -226,6 +227,8 @@ export interface InvocationContext {
     headSha: string;
     /** supply-chain 初判段落（F-REVIEW Phase 2 依赖审查；可选）。 */
     depSection?: string;
+    /** 在 PR diff 新增行中自动扫描出的密钥泄露 finding（F-REVIEW 安全增强；可选）。 */
+    secretFindings?: CodeReviewFinding[];
   };
   /**
    * F-REVIEW Phase 2（编排层入口）：review 派发处携带的 PR 主题坐标。
@@ -750,6 +753,10 @@ export function buildSystemPrompt(context: InvocationContext): string {
       if (diffSection) parts.push(diffSection);
       const depSection = rc.depSection ?? context.reviewContext?.depSection;
       if (depSection) parts.push(depSection);
+      const secretFindings = rc.secretFindings ?? context.reviewContext?.secretFindings;
+      if (secretFindings && secretFindings.length > 0) {
+        parts.push(buildSecretLeaksSection(secretFindings));
+      }
     }
   }
 

@@ -28,6 +28,10 @@
 
 import { spawn } from 'node:child_process';
 import { buildGhCliEnv, resolveGhCliToken, withHiddenGhCliWindow } from '../../../infrastructure/github/gh-cli-env.js';
+import { SecretScanner } from '../../memory/SecretScanner.js';
+import type { CodeReviewFinding } from '@cat-cafe/shared';
+import { buildDependencyReviewContext } from './PypiProvenance.js';
+import { buildNpmDependencyReviewContext } from './NpmProvenance.js';
 
 export type GhPrFileStatus =
   | 'added'
@@ -270,8 +274,10 @@ export interface ReviewerReviewContext {
   diff: string;
   prAnchor: string;
   headSha: string;
-  /** supply-chain 初判段落（F-REVIEW Phase 2 依赖审查；可选，由编排层核对后填充）。 */
+  /** supply-chain 初判段落（F-REVIEW Phase 2 依赖审查；Python + Node，可选）。 */
   depSection?: string;
+  /** 在 PR diff 新增行中自动扫描出的密钥泄露 finding（F-REVIEW 安全增强；可选）。 */
+  secretFindings?: CodeReviewFinding[];
 }
 
 export async function buildReviewerReviewContext(
@@ -284,7 +290,104 @@ export async function buildReviewerReviewContext(
   const files = await fetchPullRequestFiles(owner, repo, number, options);
   if (!files || files.length === 0) return null;
   const diff = formatReviewDiff(files);
-  return { diff, prAnchor: `${owner}/${repo}#${number}`, headSha };
+
+  // F-REVIEW Phase 2：supply-chain 初判（Python + Node）。仅在确有依赖时触网，优雅降级。
+  const combinedPatch = files
+    .map((f) => f.patch)
+    .filter((p): p is string => Boolean(p))
+    .join('\n');
+  const depSections: string[] = [];
+  const pyDep = await buildDependencyReviewContext(combinedPatch);
+  if (pyDep?.depSection) depSections.push(pyDep.depSection);
+  const npmDep = await buildNpmDependencyReviewContext(combinedPatch);
+  if (npmDep?.depSection) depSections.push(npmDep.depSection);
+  const depSection = depSections.length > 0 ? depSections.join('\n\n') : undefined;
+
+  // F-REVIEW 安全增强：在新增行中扫描密钥泄露（复用框架既有 SecretScanner）。
+  const secretFindings = scanDiffForSecretLeaks(files);
+
+  return {
+    diff,
+    prAnchor: `${owner}/${repo}#${number}`,
+    headSha,
+    ...(depSection ? { depSection } : {}),
+    ...(secretFindings.length > 0 ? { secretFindings } : {}),
+  };
+}
+
+/**
+ * F-REVIEW 安全增强：在 PR diff 的**新增行**中扫描疑似泄露的密钥/凭证。
+ * 复用框架既有的 `SecretScanner`（覆盖 AWS / GitHub / OpenAI / Anthropic / Slack /
+ * 私钥 / 高熵值等模式），并把命中转化为 `category: security, severity: blocker` 的
+ * 结构化 finding，指向精确文件行 + 轮转建议。删除行与上下文行不扫描（避免误报既有代码）。
+ * 返回空数组表示无命中。
+ */
+export function scanDiffForSecretLeaks(files: readonly GhPrFile[]): CodeReviewFinding[] {
+  const findings: CodeReviewFinding[] = [];
+  for (const file of files) {
+    if (!file.patch) continue;
+    const reconstructed = reconstructAddedLines(file.patch);
+    const leaks = SecretScanner.scan(reconstructed, file.filename);
+    for (const leak of leaks) {
+      findings.push({
+        severity: 'blocker',
+        category: 'security',
+        file: leak.file,
+        line: leak.line,
+        comment: `在新增代码中检测到疑似泄露的凭证（类型：${leak.type}）：${leak.snippet}`,
+        suggestion:
+          '立即在对应服务平台轮转该密钥/令牌，并将其移入环境变量或密钥管理服务；不要将真实凭证提交进版本库。若为测试假数据或文档示例，请人工复核后忽略。',
+        confidence: 'high',
+      });
+    }
+  }
+  return findings;
+}
+
+/**
+ * 把 unified diff patch 重建成"仅含新增行、保留新文件行号"的文本，供 `SecretScanner` 扫描。
+ * 删除行跳过（既有代码）；上下文行留空（不扫描既有代码）。这样扫描出的行号即新文件真实行号。
+ */
+function reconstructAddedLines(patch: string): string {
+  const lines = patch.split('\n');
+  let newLine = 0;
+  const out: string[] = [];
+  for (const raw of lines) {
+    if (raw.startsWith('@@')) {
+      const m = /^@@ -\d+(?:,\d+)? \+(\d+)/.exec(raw);
+      if (m) newLine = Number(m[1]) - 1;
+      continue;
+    }
+    if (raw.startsWith('+++') || raw.startsWith('---')) continue;
+    if (raw.startsWith('-')) continue;
+    if (raw.startsWith('+')) {
+      newLine += 1;
+      out[newLine - 1] = raw.slice(1);
+    } else if (raw.startsWith(' ')) {
+      newLine += 1;
+      out[newLine - 1] = '';
+    }
+  }
+  return out.join('\n');
+}
+
+/**
+ * 纯函数：把自动扫描出的密钥泄露 finding 包成 reviewer 猫的任务级上下文段落。
+ * 与 `depSection` / `reviewChecklistPrompt` 同构——只产内容，不负责注入位置（由编排层注入任务消息）。
+ */
+export function buildSecretLeaksSection(findings: readonly CodeReviewFinding[]): string {
+  const lines = [
+    '## 自动检测到密钥/凭证泄露（security · 应作 blocker）',
+    '',
+    '以下由系统在 PR 新增代码中扫描得出，**务必在裁决中作为 blocker 反馈并督促整改**：',
+  ];
+  for (const f of findings) {
+    const loc = f.file ? `（${f.file}${f.line ? `:${f.line}` : ''}）` : '';
+    lines.push(`- 🔴 ${loc} ${f.comment}`);
+  }
+  lines.push('');
+  lines.push('（若为测试假数据/文档示例，请人工复核后在裁决中说明，但不得擅自降级为通过。）');
+  return lines.join('\n');
 }
 
 /**
