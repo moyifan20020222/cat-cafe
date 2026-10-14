@@ -78,6 +78,21 @@ export interface GitHubRepoHandlerDeps {
   readonly projector?: ICommunityProjectorApply;
   /** Canonical classifier shared with both polling collection paths. */
   readonly classifyIssueComment?: (comment: { author: string; body: string }) => IssueCommentClassification;
+  /**
+   * F-REVIEW ⑥（可选）：PR 打开时自动派发 peer-reviewer 审查的生产钩子。
+   * 由部署方注入（封装 `review-dispatch.dispatchPeerReview`）；不提供则无行为变化。
+   * 仅对 PR（非 Issue）生效，且全程 fail-open，不影响 PR 通知主流程。
+   */
+  readonly reviewDispatch?: {
+    dispatchReview(input: {
+      readonly repoFullName: string;
+      readonly prNumber: number;
+      readonly headSha?: string;
+      readonly threadId: string;
+      readonly messageId: string;
+      readonly author?: string;
+    }): void | Promise<unknown>;
+  };
 }
 
 export class GitHubRepoWebhookHandler {
@@ -227,6 +242,21 @@ export class GitHubRepoWebhookHandler {
           delivered.messageId,
         ),
       ).catch(() => {});
+
+      // 13. F-REVIEW ⑥: PR 打开时自动派发 peer-reviewer 审查（可选、fail-open）。
+      // 仅 PR（非 Issue）；headSha 取自 payload，缺失则交予 producer 退化处理。
+      if (signal.subjectType === 'pr' && this.deps.reviewDispatch) {
+        const headSha = (subject.head as { sha?: string } | undefined)?.sha;
+        void Promise.resolve(
+          this.deps.reviewDispatch.dispatchReview({
+            repoFullName: signal.repoFullName,
+            prNumber: signal.number,
+            ...(headSha ? { headSha } : {}),
+            threadId,
+            messageId: delivered.messageId,
+          }),
+        ).catch(() => {});
+      }
     } catch (err) {
       // Safe rollback: message not delivered — allow GitHub retry
       await this.deps.dedup.rollback(deliveryId);

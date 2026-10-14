@@ -6101,6 +6101,9 @@ async function main(): Promise<void> {
         // F168 Phase A P1-1: community event services for spec wiring
         eventLog: communityEventLog,
         projector: communityProjector,
+        // F-REVIEW ⑥: repo-level review eligibility + token for peer-reviewer dispatch
+        communityRepoConfigStore,
+        getGitHubToken,
         // F208 Phase E AC-E2: distillation checkpoint for review-complete + feat-phase-close hooks
         distillationCheckpoint,
         // F168 Phase D D3/D4: reconciler deps (Redis-gated, same as repo-scan)
@@ -6638,6 +6641,9 @@ async function main(): Promise<void> {
     commandRegistry,
     bindingStore: connectorBindingStore,
     classifyGitHubIssueComment,
+    // F-REVIEW ⑥: repo-level review eligibility + token for peer-reviewer dispatch
+    communityRepoConfigStore,
+    getGitHubToken,
     frontendBaseUrl,
   };
 

@@ -18,6 +18,7 @@ import type { RepoIssueComment } from '../../infrastructure/connectors/github-re
 import { repoCommentPollTaskSpec } from '../../infrastructure/connectors/github-repo-event/RepoCommentPollTaskSpec.js';
 import type { GhIssueItem, GhPrItem } from '../../infrastructure/connectors/github-repo-event/RepoScanTaskSpec.js';
 import { createRepoScanTaskSpec } from '../../infrastructure/connectors/github-repo-event/RepoScanTaskSpec.js';
+import { dispatchPeerReview } from '../../domains/community/github/review-dispatch.js';
 import { createCiCdCheckTaskSpec } from '../../infrastructure/email/CiCdCheckTaskSpec.js';
 import type { CiCdRouter, CiPollResult } from '../../infrastructure/email/CiCdRouter.js';
 import type { ConflictAutoExecutor } from '../../infrastructure/email/ConflictAutoExecutor.js';
@@ -160,6 +161,14 @@ export interface GitHubScheduleDeps extends ScheduleFactoryDeps {
       sourceMessageId?: string;
     }): void | Promise<unknown>;
   };
+  /**
+   * F-REVIEW ⑥：仓库级审查配置 store + token getter，用于 peer-reviewer 派发资格门控。
+   * 可选——仅当 index.ts 把这两项注入调度 deps 包时启用；不提供则跳过自动派发。
+   */
+  communityRepoConfigStore?: {
+    getByRepo(repoFullName: string): Promise<{ reviewMode?: string } | null>;
+  };
+  getGitHubToken?: () => string | null | undefined;
 }
 
 /** Cast ScheduleFactoryDeps to GitHubScheduleDeps with runtime validation */
@@ -272,6 +281,35 @@ const repoScanFactory: ScheduleFactory = {
       // F168 Phase A P1-1: thread community event services to spec
       eventLog: d.eventLog,
       projector: d.projector,
+      // F-REVIEW ⑥: PR 打开时自动派发 peer-reviewer 审查（可选、fail-open）。
+      // 仅当 deps 包提供了 communityRepoConfigStore 时启用；资格门控为 reviewMode==='maintainer_review'。
+      ...(d.communityRepoConfigStore
+        ? {
+            reviewDispatch: {
+              dispatchReview: (input: {
+                repoFullName: string;
+                prNumber: number;
+                headSha?: string;
+                threadId: string;
+                messageId: string;
+                author?: string;
+              }) =>
+                dispatchPeerReview(
+                  {
+                    invokeTrigger: d.invokeTrigger,
+                    defaultUserId: d.defaultUserId as string,
+                    isReviewEligible: async (repo) => {
+                      const cfg = await d.communityRepoConfigStore!.getByRepo(repo);
+                      return cfg?.reviewMode === 'maintainer_review';
+                    },
+                    token: d.getGitHubToken?.() ?? null,
+                    log: d.log,
+                  },
+                  input,
+                ),
+            },
+          }
+        : {}),
     }) as TaskSpec_P1;
   },
 };

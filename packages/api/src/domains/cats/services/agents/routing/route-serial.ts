@@ -135,6 +135,8 @@ import type { PushRecallPresentation } from '../../../../memory/f200-types.js';
 import type { PreparedProactiveMemoryNudge } from '../../../../memory/ProactiveMemoryNudgeService.js';
 import { mergePushRecallPresentations, triggerRecallCorrelation } from '../../../../memory/recall-correlation-hook.js';
 import { drainCapturedTraces } from '../../../../prompt-hooks/PipelinePromptBuilder.js';
+// F-REVIEW ⑥: 消费派发层暂存的 review subject（producer: review-dispatch.dispatchPeerReview）
+import { takePendingReviewSubject } from '../../../../community/github/review-dispatch.js';
 import { getTraceStore } from '../../../../prompt-hooks/trace-bootstrap.js';
 // F237: Injection trace (v0 — fire-and-forget observability)
 import { buildTraceDetail, buildTraceSummary, collectTrace } from '../../../../prompt-hooks/trace-collector.js';
@@ -1257,6 +1259,9 @@ export async function* routeSerial(
             personMemoryProposalStatusRequest,
           )
         : '';
+      // F-REVIEW ⑥: 若派发层为该猫暂存了 review subject，注入 InvocationContext.reviewSubject，
+      // SystemPromptBuilder 会据此从进程内缓存取出自动拉取的 diff / supply-chain / 密钥告警并注入 reviewer 系统提示。
+      const reviewSubjectForCat = takePendingReviewSubject(threadId, catId as string);
       const invocationContext = [
         buildInvocationContext({
           catId,
@@ -1266,6 +1271,7 @@ export async function* routeSerial(
           teammates,
           mcpAvailable,
           nativeL0Injected: hasNativeL0,
+          ...(reviewSubjectForCat ? { reviewSubject: reviewSubjectForCat } : {}),
           ...(promptTags && promptTags.length > 0 ? { promptTags } : {}),
           a2aEnabled,
           ...(directMessageFrom ? { directMessageFrom } : {}),

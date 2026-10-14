@@ -43,6 +43,7 @@ import {
 import { ConnectorRouter } from './ConnectorRouter.js';
 import { type IConnectorThreadBindingStore, MemoryConnectorThreadBindingStore } from './ConnectorThreadBindingStore.js';
 import { GitHubRepoWebhookHandler } from './github-repo-event/GitHubRepoWebhookHandler.js';
+import { dispatchPeerReview } from '../../domains/community/github/review-dispatch.js';
 import { ReconciliationDedup } from './github-repo-event/ReconciliationDedup.js';
 import { RedisDeliveryDedup } from './github-repo-event/RedisDeliveryDedup.js';
 import { InboundMessageDedup } from './InboundMessageDedup.js';
@@ -209,6 +210,15 @@ export interface ConnectorGatewayDeps {
   readonly bindingStore?: IConnectorThreadBindingStore;
   /** Canonical GitHub issue-comment classifier shared with scheduler collection paths. */
   readonly classifyGitHubIssueComment?: (comment: { author: string; body: string }) => IssueCommentClassification;
+  /**
+   * F-REVIEW ⑥：仓库级审查配置 store，用于 peer-reviewer 派发的资格门控
+   * （`reviewMode === 'maintainer_review'` 才自动派发）。不提供则跳过自动派发。
+   */
+  readonly communityRepoConfigStore?: {
+    getByRepo(repoFullName: string): Promise<{ reviewMode?: string } | null>;
+  };
+  /** F-REVIEW ⑥：GitHub token getter，用于 review 上下文预暖。 */
+  readonly getGitHubToken?: () => string | null | undefined;
   /** @internal Test-only: override WSClient factory to avoid real SDK connections */
   readonly _wsClientFactory?:
     | ((opts: { appId: string; appSecret: string }) => {
@@ -888,6 +898,35 @@ export async function startConnectorGateway(
         projector:
           ghProjector as import('./github-repo-event/GitHubRepoWebhookHandler.js').GitHubRepoHandlerDeps['projector'],
         classifyIssueComment: deps.classifyGitHubIssueComment,
+        // F-REVIEW ⑥: PR 打开时自动派发 peer-reviewer 审查（可选、fail-open）。
+        // 仅当部署方提供 communityRepoConfigStore 时启用；资格门控为 reviewMode==='maintainer_review'。
+        ...(deps.communityRepoConfigStore
+          ? {
+              reviewDispatch: {
+                dispatchReview: (input: {
+                  repoFullName: string;
+                  prNumber: number;
+                  headSha?: string;
+                  threadId: string;
+                  messageId: string;
+                  author?: string;
+                }) =>
+                  dispatchPeerReview(
+                    {
+                      invokeTrigger: deps.invokeTrigger,
+                      defaultUserId: effectiveUserId,
+                      isReviewEligible: async (repo) => {
+                        const cfg = await deps.communityRepoConfigStore!.getByRepo(repo);
+                        return cfg?.reviewMode === 'maintainer_review';
+                      },
+                      token: deps.getGitHubToken?.() ?? null,
+                      log: deps.log,
+                    },
+                    input,
+                  ),
+              },
+            }
+          : {}),
       },
     );
     webhookHandlers.set('github-repo-event', ghHandler);

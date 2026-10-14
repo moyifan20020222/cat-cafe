@@ -74,6 +74,21 @@ export interface RepoScanTaskSpecOptions {
       messageId: string,
     ): void | Promise<unknown>;
   };
+  /**
+   * F-REVIEW ⑥（可选）：PR 打开时自动派发 peer-reviewer 审查的生产钩子。
+   * 由部署方注入（封装 `review-dispatch.dispatchPeerReview`）；不提供则无行为变化。
+   * 仅对 PR（非 Issue）生效，且全程 fail-open，不影响巡检通知主流程。
+   */
+  reviewDispatch?: {
+    dispatchReview(input: {
+      readonly repoFullName: string;
+      readonly prNumber: number;
+      readonly headSha?: string;
+      readonly threadId: string;
+      readonly messageId: string;
+      readonly author?: string;
+    }): void | Promise<unknown>;
+  };
   fetchOpenPRs: (repo: string) => Promise<GhPrItem[]>;
   fetchOpenIssues: (repo: string) => Promise<GhIssueItem[]>;
   log: { info(...args: unknown[]): void; warn(...args: unknown[]): void };
@@ -337,6 +352,18 @@ export function createRepoScanTaskSpec(opts: RepoScanTaskSpecOptions): TaskSpec_
           ).catch(() => opts.log.warn(`[repo-scan] trigger failed for ${signal.repoFullName}#${signal.number}`));
         } catch {
           opts.log.warn(`[repo-scan] trigger failed for ${signal.repoFullName}#${signal.number}`);
+        }
+
+        // F-REVIEW ⑥: PR 打开时自动派发 peer-reviewer 审查（可选、fail-open）。巡检路径无 headSha，省略。
+        if (signal.subjectType === 'pr' && opts.reviewDispatch) {
+          void Promise.resolve(
+            opts.reviewDispatch.dispatchReview({
+              repoFullName: signal.repoFullName,
+              prNumber: signal.number,
+              threadId: binding.threadId,
+              messageId: delivered.messageId,
+            }),
+          ).catch(() => opts.log.warn(`[repo-scan] review dispatch failed for ${signal.repoFullName}#${signal.number}`));
         }
       },
     },
