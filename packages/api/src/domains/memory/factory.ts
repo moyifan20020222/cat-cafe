@@ -3,6 +3,10 @@
 import { mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
+import type { IContextManifestStore } from './ContextManifestStore.js';
+import { ContextManifestStore } from './ContextManifestStore.js';
+import type { IEvalRunStore } from './EvalRunStore.js';
+import { EvalRunStore } from './EvalRunStore.js';
 import type { IEventMemoryStore } from './EventMemoryStore.js';
 import { EventMemoryStore } from './EventMemoryStore.js';
 import { loadEntitySeeds, shouldSkipProposalEntity } from './entity-seeds.js';
@@ -39,6 +43,10 @@ export interface MemoryServices {
   eventMemoryStore: IEventMemoryStore;
   /** Resolved runtime event-memory DB path (trusted config, may be absolute). */
   eventMemoryDbPath: string;
+  /** F301: per-invocation inline/spill ledger (same DB file as event memory). */
+  contextManifestStore: IContextManifestStore;
+  /** F302: per-invocation run ledger — cost, latency, tools, terminal outcome. */
+  evalRunStore: IEvalRunStore;
   markerQueue: IMarkerQueue;
   reflectionService: IReflectionService;
   knowledgeResolver: IKnowledgeResolver;
@@ -271,12 +279,21 @@ export async function createMemoryServices(config: MemoryConfig): Promise<Memory
   // F227: typed Event Memory store (magic-word truth source, LL-048 fail-loud).
   const eventMemoryStore = await buildEventMemoryStore(config, sqlitePath);
   const eventMemoryDbPath = resolveEventMemoryDbPath(config, sqlitePath);
+  // F301: same SQLite file as event memory (JOIN-able), separate connection.
+  const contextManifestStore = new ContextManifestStore(eventMemoryDbPath);
+  await contextManifestStore.initialize();
+  // F302: run ledger sits in the same file for the same reason — a JOIN over
+  // (runId = invocationId) has to reach the manifest without a second database.
+  const evalRunStore = new EvalRunStore(eventMemoryDbPath);
+  await evalRunStore.initialize();
 
   return {
     evidenceStore: store,
     store,
     eventMemoryStore,
     eventMemoryDbPath,
+    contextManifestStore,
+    evalRunStore,
     markerQueue,
     reflectionService,
     knowledgeResolver,

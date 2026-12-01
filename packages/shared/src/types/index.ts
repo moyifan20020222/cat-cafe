@@ -83,7 +83,13 @@ export type {
   LiveInvocationCancelTarget,
   ManagedCommandCancelTarget,
 } from './active-execution.js';
+export type { AgentError, ErrorDisposition, ErrorKind, ErrorLayer } from './agent-error.js';
 // F178 Phase B: agent-key record + verify result
+export {
+  countsAsFailure,
+  dispositionOf,
+  ERROR_KINDS,
+} from './agent-error.js';
 export type { AgentKeyRecord, AgentKeyVerifyResult } from './agent-key.js';
 // F178 Phase B: agent-key reason taxonomy
 export {
@@ -266,6 +272,8 @@ export type {
 } from './cat-breed.js';
 // F182: Cat routing error types
 export type { CatAlternative, CatRoutingError } from './cat-routing.js';
+// F-EXT: Causal memory extraction schema（因果记忆提取四元组 + 冲突评估）
+export type { CausalConfidence, CausalExtraction, ConflictAssessment } from './causal-memory.js';
 // F212: CLI error diagnostics (cross-package data contract; classifier/sanitizer impl stays in api)
 export type { CliActiveWriterRecoveryState, CliDiagnostics, CliErrorReasonCode } from './cli-diagnostics.js';
 export type { BuiltinAccountClient } from './client-routing.js';
@@ -274,6 +282,14 @@ export {
   builtinAccountIdForClient,
   protocolForClient,
 } from './client-routing.js';
+export type {
+  CodeReviewFinding,
+  ReviewCategory,
+  ReviewSeverity,
+  ReviewVerdict,
+  StructuredReviewReport,
+} from './code-review.js';
+export { deriveVerdict, parseReviewReport, SEVERITY_RANK, sortFindingsBySeverity } from './code-review.js';
 // Command types (F142 Phase B — slash command framework)
 export type {
   CommandSource,
@@ -1333,6 +1349,18 @@ export type {
   StudyMeta,
   StudyThreadLink,
 } from './study.js';
+export type {
+  SubAgentRejection,
+  SubAgentRejectionReason,
+  SubAgentResult,
+} from './sub-agent.js';
+// Temporary sub-agent types (spawned by a cat mid-execution)
+export {
+  MAX_CONCURRENT_SUB_AGENTS,
+  MAX_SUB_AGENT_DEPTH,
+  SUB_AGENT_TIMEOUT_MS,
+  SUB_AGENT_TOKEN_BUDGET,
+} from './sub-agent.js';
 // Summary types (拍立得照片墙)
 export type {
   CreateSummaryInput,
@@ -1390,6 +1418,25 @@ export type {
   ThreadMemberSpeedPatch,
   ThreadMemberSpeedRow,
 } from './thread-speed.js';
+// F303: tool execution receipts — intent/outcome pairs reduced to one state.
+export {
+  DEFAULT_STALL_SILENCE_MS,
+  isSettledToolState,
+  isUnresolvedToolState,
+  summarizeToolReceipts,
+  TOOL_DECLINE_REASONS,
+  TOOL_EXECUTION_STATES,
+  TOOL_LIVENESS_KINDS,
+  TOOL_RECEIPT_STATUS_SOURCES,
+  type ToolDeclineReason,
+  type ToolExecutionState,
+  type ToolLivenessKind,
+  type ToolReceipt,
+  type ToolReceiptBudget,
+  type ToolReceiptLiveness,
+  type ToolReceiptStatusSource,
+  type ToolReceiptSummary,
+} from './tool-receipt.js';
 // TTS types (F34 TTS Provider)
 export type {
   ITtsProvider,
@@ -1421,28 +1468,6 @@ export type {
   TurnExecutionTerminalInput,
   TurnExecutionTerminalStatus,
 } from './turn-execution.js';
-// Temporary sub-agent types (spawned by a cat mid-execution)
-export {
-  MAX_CONCURRENT_SUB_AGENTS,
-  MAX_SUB_AGENT_DEPTH,
-  SUB_AGENT_TIMEOUT_MS,
-  SUB_AGENT_TOKEN_BUDGET,
-} from './sub-agent.js';
-export type {
-  SubAgentRejection,
-  SubAgentRejectionReason,
-  SubAgentResult,
-} from './sub-agent.js';
-// F-EXT: Causal memory extraction schema（因果记忆提取四元组 + 冲突评估）
-export type { CausalConfidence, CausalExtraction, ConflictAssessment } from './causal-memory.js';
-export type {
-  ReviewSeverity,
-  ReviewCategory,
-  CodeReviewFinding,
-  ReviewVerdict,
-  StructuredReviewReport,
-} from './code-review.js';
-export { deriveVerdict, sortFindingsBySeverity, SEVERITY_RANK, parseReviewReport } from './code-review.js';
 // User preferences types (F166 猫猫排序自定义)
 export type {
   MessageDispositionPreferenceSnapshot,

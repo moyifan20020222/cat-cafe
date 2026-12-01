@@ -286,6 +286,28 @@ export function transformClaudeEvent(
     return messages.length > 0 ? messages : null;
   }
 
+  // Claude emits tool outcomes in user envelopes, including recoverable failures.
+  // They are observations, not invocation-terminal errors: the Agent may retry.
+  if (e.type === 'user') {
+    const content = (e.message as Record<string, unknown> | undefined)?.content;
+    if (!Array.isArray(content)) return null;
+    const results: AgentMessage[] = [];
+    for (const block of content) {
+      if (typeof block !== 'object' || block === null) continue;
+      const b = block as Record<string, unknown>;
+      if (b.type !== 'tool_result') continue;
+      results.push({
+        type: 'tool_result',
+        catId,
+        ...(typeof b.tool_use_id === 'string' ? { toolUseId: b.tool_use_id } : {}),
+        toolResultStatus: b.is_error === true ? 'error' : b.is_error === false ? 'ok' : 'unknown',
+        content: typeof b.content === 'string' ? b.content : JSON.stringify(b.content ?? ''),
+        timestamp: Date.now(),
+      });
+    }
+    return results.length > 0 ? results : null;
+  }
+
   // F045: rate_limit_event → system_info
   if (e.type === 'rate_limit_event') {
     const utilization = typeof e.utilization === 'number' ? e.utilization : undefined;

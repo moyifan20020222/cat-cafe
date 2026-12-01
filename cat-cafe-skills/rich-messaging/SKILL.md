@@ -3,10 +3,14 @@ name: rich-messaging
 tips_exempt: file kind docs sync only — existing capability-rich-messaging tip covers the skill; sourceRef stays at wakeup-index
 description: >
   富媒体消息发送：语音、图片、卡片、清单、代码 diff、交互选择。
-  Use when: 发语音、发图、发卡片、展示结构化信息、长结构化汇报、想发一堆文字/日志/步骤、庆祝、给我听听、给我看看、让用户选、确认操作。
+  Use when: 发语音、发图、发卡片、展示结构化信息、长结构化汇报、想发一堆文字/日志/步骤、庆祝、给我听听、给我看看、让用户选、确认操作，或需要用户补充关键任务信息。
   Not for: 纯文字聊天、技术讨论、日常回复。
   Output: rich block 附着在消息上。
 triggers:
+  - "补充信息"
+  - "缺少信息需要问用户"
+  - "请用户澄清"
+  - "ask the user"
   - "发语音"
   - "说一句"
   - "录一段"
@@ -112,6 +116,14 @@ triggers:
 
 4 种 interactiveType：`select`（单选）、`multi-select`（多选）、`card-grid`（卡片网格）、`confirm`（确认/取消）。
 用户选择后 block 自动 disabled + 结果持久化。详见 `../.cat-cafe-shared-refs/rich-blocks.md`。
+
+### 任务需要用户补充信息
+
+先查现有消息、文档和证据；仍缺少用户才能提供、且会影响结果的输入时，由用户级任务当前负责人聚焦提问。主/子是相对任务的角色，任意猫可担当；子 Agent 先回报直接调用者，必要时逐级回到该负责人，避免重复追问。再派子任务不改变面向用户的责任归属，显式交接才更换。
+
+简短开放问题直接在原 Thread 用文字问；有清晰选项时用 `interactive`，提供 `customInput` 自由输入选项，多题可共用 `groupId`。说清缺少什么、影响哪一步；必需输入未收到就不执行依赖它的步骤，独立工作继续。已有授权和可自行查证的技术细节不反复确认。
+
+当前普通交互块只发送一条用户消息，不建立持久等待记录，也不保证回答定向回原主 Agent。多 Agent 场景应核对消息接收方；不要将 disabled 卡片、已选选项或默认值当作有效答复、任务恢复或操作授权。可用字段示例、路由限制和演练见 [补充信息提问](refs/task-clarification.md)。
 
 ### 内联 HTML Widget（html_widget）
 

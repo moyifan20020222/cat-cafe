@@ -22,6 +22,7 @@ import { composeCoverageIntentNudge } from './evidence-coverage-nudge.js';
 import { type CoverageToolData, renderCoverageToolResponse } from './evidence-coverage-response.js';
 import type { ToolResult } from './file-tools.js';
 import { errorResult, successResult } from './file-tools.js';
+import { recallCall } from './recall-navigation.js';
 
 const API_URL = process.env['CAT_CAFE_API_URL'] ?? 'http://localhost:3004';
 const COVERAGE_OUTER_HTTP_BUDGET_MS = 16_000;
@@ -337,6 +338,11 @@ export async function handleSearchEvidence(
       // F200 HW-4 根因②b: stable machine line so deriveSearchEvidence can
       // pair a path-based shell/Read consumption back to this candidate.
       if (r.sourcePath) lines.push(`  sourcePath: ${r.sourcePath}`);
+      if (r.sourcePath && !r.drillDown && DOC_SOURCE_TYPES.has(r.sourceType)) {
+        lines.push(
+          `  read: ${recallCall('cat_cafe_read_file_slice', { path: r.sourcePath, startLine: 1, endLine: 80 })}`,
+        );
+      }
       if (r.authority) {
         lines.push(`  authority: ${r.authority}`);
       }
@@ -377,12 +383,22 @@ export async function handleSearchEvidence(
           const ts = p.createdAt ? ` (${p.createdAt})` : '';
           const text = p.content.length > 150 ? `${p.content.slice(0, 150)}...` : p.content;
           lines.push(`    [${p.passageId}] ${speaker}${ts}: ${text.replace(/\n/g, ' ')}`);
+          if (p.messageId)
+            lines.push(`    read: ${recallCall('cat_cafe_get_message', { messageId: p.messageId, mode: 'full' })}`);
+          if (p.threadId)
+            lines.push(
+              `    thread: ${recallCall('cat_cafe_get_thread_context', { threadId: p.threadId, ...(p.messageId ? { messageId: p.messageId, before: 3, after: 3 } : {}) })}`,
+            );
           if (p.context && p.context.length > 0) {
             for (const c of p.context) {
               const cs = c.speaker ?? '?';
               const ct = c.createdAt ? ` (${c.createdAt})` : '';
               const cx = c.content.length > 120 ? `${c.content.slice(0, 120)}...` : c.content;
               lines.push(`      ~ ${cs}${ct}: ${cx.replace(/\n/g, ' ')}`);
+              if (c.messageId)
+                lines.push(
+                  `      read: ${recallCall('cat_cafe_get_message', { messageId: c.messageId, mode: 'full' })}`,
+                );
             }
           }
         }

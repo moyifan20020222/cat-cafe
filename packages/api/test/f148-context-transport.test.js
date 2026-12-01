@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { DEFAULT_HIERARCHICAL_CONTEXT } from '../dist/config/hierarchical-context-config.js';
 import {
+  buildContextManifest,
   buildCoverageMap,
   buildTombstone,
   detectRecentBurst,
@@ -277,6 +278,205 @@ describe('F148: formatTombstone', () => {
     assert.ok(text.includes('opus'));
     assert.ok(text.includes('Redis'));
     assert.ok(text.includes('search_evidence'));
+  });
+});
+
+// --- F301: Inline & Spill — precise resume pointer ---
+
+describe('F301: precise spill pointer', () => {
+  const config = { ...DEFAULT_HIERARCHICAL_CONTEXT };
+
+  it('exposes exact range edges and an executable resume pointer', () => {
+    resetSeq();
+    const omitted = makeMsgSequence(5);
+    const tombstone = buildTombstone(omitted, 'Thread', config, 'thread_abc');
+    assert.ok(tombstone);
+    assert.equal(tombstone.fromMessageId, omitted[0].id);
+    assert.equal(tombstone.toMessageId, omitted[omitted.length - 1].id);
+    assert.equal(tombstone.threadId, 'thread_abc');
+    assert.ok(tombstone.resumePointer.includes('cat_cafe_get_thread_context'));
+    assert.ok(tombstone.resumePointer.includes(`messageId="${omitted[omitted.length - 1].id}"`));
+    assert.ok(tombstone.resumePointer.includes('before=5'));
+  });
+
+  it('omits the resume pointer when threadId is unknown (not executable)', () => {
+    resetSeq();
+    const omitted = makeMsgSequence(3);
+    const tombstone = buildTombstone(omitted, 'Thread', config);
+    assert.ok(tombstone);
+    // No threadId -> cannot build a get_thread_context call. Keep only the fuzzy hint.
+    assert.equal(tombstone.resumePointer, undefined);
+    assert.equal(tombstone.threadId, undefined);
+    // Range edges are factual coordinates and must survive regardless of threadId.
+    assert.equal(tombstone.fromMessageId, omitted[0].id);
+    assert.equal(tombstone.toMessageId, omitted[omitted.length - 1].id);
+
+    const text = formatTombstone(tombstone);
+    assert.ok(!text.includes('cat_cafe_get_thread_context'), 'no unexecutable pointer in prompt');
+    assert.ok(text.includes(`${omitted[0].id}..${omitted[omitted.length - 1].id}`), 'range still rendered');
+  });
+
+  it('clamps before= to the get_thread_context max of 50', () => {
+    resetSeq();
+    const omitted = makeMsgSequence(80);
+    const tombstone = buildTombstone(omitted, 'Thread', config, 'thread_abc');
+    assert.ok(tombstone);
+    assert.ok(tombstone.resumePointer.includes('before=50'));
+    assert.ok(!tombstone.resumePointer.includes('before=80'));
+    // A 80-message range cannot come back in one call — say so, or the reader
+    // assumes the whole span was returned.
+    assert.ok(tombstone.resumePointer.includes('chain from the oldest returned messageId'));
+  });
+
+  it('stays quiet about chaining when the range fits in one call', () => {
+    resetSeq();
+    const tombstone = buildTombstone(makeMsgSequence(6), 'Thread', config, 'thread_abc');
+    assert.ok(tombstone);
+    assert.ok(tombstone.resumePointer.includes('before=6'));
+    assert.ok(!tombstone.resumePointer.includes('chain from'));
+  });
+
+  it('formatTombstone renders the exact range and puts the precise entry first', () => {
+    resetSeq();
+    const omitted = makeMsgSequence(4);
+    const text = formatTombstone(buildTombstone(omitted, 'Thread', config, 'thread_abc'));
+    assert.ok(text.includes(`${omitted[0].id}..${omitted[omitted.length - 1].id}`));
+    const resume = text.slice(text.indexOf('Resume:'));
+    assert.ok(
+      resume.indexOf('cat_cafe_get_thread_context') < resume.indexOf('cat_cafe_search_evidence'),
+      `precise pointer must come first, got: ${resume}`,
+    );
+  });
+
+  it('falls back to the keyword hint when no precise pointer exists', () => {
+    resetSeq();
+    const text = formatTombstone(buildTombstone(makeMsgSequence(4), 'Redis', config));
+    assert.ok(text.includes('cat_cafe_search_evidence'));
+    assert.ok(!text.includes('cat_cafe_get_thread_context'));
+  });
+});
+
+describe('F301: anchor resume entry', () => {
+  it('appends a get_message pointer only when the anchor body was truncated', () => {
+    resetSeq();
+    const anchors = [
+      { message: makeMsg({ content: 'x'.repeat(2000) }), score: 9, signals: {}, isPrimacy: true },
+      { message: makeMsg({ content: 'short' }), score: 3, signals: {}, isPrimacy: false },
+    ];
+    const lines = formatAnchors(anchors, 500);
+    assert.ok(lines[0].includes('cat_cafe_get_message(messageId="'));
+    assert.ok(lines[0].includes('mode="full"'));
+    assert.ok(!lines[1].includes('cat_cafe_get_message'), 'untruncated anchor needs no resume entry');
+  });
+});
+
+describe('F301: context manifest', () => {
+  it('records the spilled range with an executable resume call', () => {
+    const all = makeMsgSequence(40);
+    const omitted = all.slice(0, 37);
+    const burst = all.slice(37);
+    const manifest = buildContextManifest({ threadId: 'thr_1', burst, omitted, anchors: [] });
+
+    assert.equal(manifest.v, 1);
+    assert.equal(manifest.threadId, 'thr_1');
+    assert.equal(manifest.spill.length, 1);
+
+    const spill = manifest.spill[0];
+    assert.equal(spill.kind, 'message_range');
+    assert.equal(spill.count, 37);
+    assert.equal(spill.fromMessageId, omitted[0].id);
+    assert.equal(spill.toMessageId, omitted[36].id);
+    assert.equal(spill.requiresChaining, false);
+    assert.equal(spill.expand.tool, 'cat_cafe_get_thread_context');
+    // Arguments, not prose — the reader can invoke this verbatim.
+    assert.deepEqual(spill.expand.args, {
+      threadId: 'thr_1',
+      messageId: omitted[36].id,
+      before: 37,
+      after: 0,
+    });
+  });
+
+  it('flags ranges that one call cannot return', () => {
+    const manifest = buildContextManifest({ threadId: 't', burst: [], omitted: makeMsgSequence(80), anchors: [] });
+    assert.equal(manifest.spill[0].requiresChaining, true);
+    assert.equal(manifest.spill[0].expand.args.before, 50);
+    assert.equal(manifest.spill[0].count, 80);
+  });
+
+  it('records no spill when nothing left the window', () => {
+    const manifest = buildContextManifest({ threadId: 't', burst: makeMsgSequence(4), omitted: [], anchors: [] });
+    assert.deepEqual(manifest.spill, []);
+    assert.equal(manifest.inline.burst.count, 4);
+    assert.equal(manifest.inline.burst.fromMessageId, 'msg-0');
+    assert.equal(manifest.inline.burst.toMessageId, 'msg-3');
+  });
+
+  it('separates the thread opener from scored anchors', () => {
+    const all = makeMsgSequence(6);
+    const anchors = [
+      { message: all[0], score: 9, signals: {}, isPrimacy: true },
+      { message: all[1], score: 3, signals: {}, isPrimacy: false },
+    ];
+    const manifest = buildContextManifest({ threadId: 't', burst: [], omitted: all, anchors });
+    assert.deepEqual(
+      manifest.inline.anchors.map((a) => a.reason),
+      ['thread_opener', 'scored'],
+    );
+    assert.equal(manifest.inline.anchors[0].messageId, all[0].id);
+  });
+
+  it('caps pointer coordinates without inventing any', () => {
+    const pointers = Array.from({ length: 9 }, (_, i) => ({ kind: 'doc', id: `doc-${i}` }));
+    const manifest = buildContextManifest({ threadId: 't', burst: [], omitted: [], anchors: [], pointers, maxPointers: 3 });
+    assert.deepEqual(
+      manifest.inline.pointers.map((p) => p.id),
+      ['doc-0', 'doc-1', 'doc-2'],
+    );
+  });
+
+  it('marks the omitted spill as pointer-visible by default', () => {
+    const manifest = buildContextManifest({ threadId: 't', burst: [], omitted: makeMsgSequence(5), anchors: [] });
+    assert.equal(manifest.spill[0].reason, 'omitted');
+    assert.equal(manifest.spill[0].pointerShown, true);
+  });
+
+  it('records a tombstone dropped by budget pressure as pointer-invisible', () => {
+    const manifest = buildContextManifest({
+      threadId: 't',
+      burst: [],
+      omitted: makeMsgSequence(5),
+      anchors: [],
+      pointerShown: false,
+    });
+    // Still a fact ("these were spilled"), but not measurable adoption — the
+    // model was never told there was anything to resume.
+    assert.equal(manifest.spill[0].pointerShown, false);
+  });
+
+  it('records budget-trimmed burst heads instead of silently dropping them', () => {
+    const burst = makeMsgSequence(10);
+    // Budget kept only the newest 4; the head 6 were neither inline nor omitted.
+    const kept = burst.slice(6);
+    const manifest = buildContextManifest({
+      threadId: 't',
+      burst: kept,
+      omitted: [],
+      anchors: [],
+      droppedBurst: burst.slice(0, 6),
+    });
+
+    assert.equal(manifest.inline.burst.count, 4);
+    assert.equal(manifest.spill.length, 1);
+    const trim = manifest.spill[0];
+    assert.equal(trim.reason, 'burst_trim');
+    assert.equal(trim.fromMessageId, burst[0].id);
+    assert.equal(trim.toMessageId, burst[5].id);
+    assert.equal(trim.count, 6);
+    assert.equal(trim.pointerShown, false);
+    // No tombstone line ever described this range, so it cannot inflate the
+    // adoption denominator — but it is recoverable if a reader wants it.
+    assert.deepEqual(trim.expand.args, { threadId: 't', messageId: burst[5].id, before: 6, after: 0 });
   });
 });
 

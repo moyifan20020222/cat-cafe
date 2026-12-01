@@ -1,6 +1,10 @@
 import type { WaitContinuationCarrierV1 } from '@cat-cafe/shared';
 import type { QueueEntry } from '../cats/services/agents/invocation/InvocationQueue.js';
-import { hydrateCrossThreadReplyHint, type IMessageStore } from '../cats/services/stores/ports/MessageStore.js';
+import {
+  hydrateCrossThreadReplyHint,
+  type IMessageStore,
+  type StoredMessage,
+} from '../cats/services/stores/ports/MessageStore.js';
 import { handedEventSourceId } from './ball-custody-events.js';
 import type { TurnCustodyWakeProvenance } from './TurnCustodyProjectionService.js';
 import {
@@ -12,14 +16,18 @@ type WakeQueueEntry = Pick<
   QueueEntry,
   | 'actionSuccessorFence'
   | 'a2aTriggerMessageId'
+  | 'a2aParentInvocationId'
   | 'callerCatId'
+  | 'continuationKey'
+  | 'idempotencyKey'
   | 'messageId'
   | 'source'
   | 'sourceCategory'
   | 'targetCats'
   | 'threadId'
   | 'waitContinuationCarrier'
->;
+> &
+  Partial<Pick<QueueEntry, 'userId' | 'ownerAuthProvenance'>>;
 
 export function buildCrossThreadNoObligationWake(input: unknown): TurnCustodyWakeProvenance | undefined {
   if (!input || typeof input !== 'object' || Array.isArray(input)) return undefined;
@@ -120,6 +128,8 @@ async function resolveScheduledWake(
 }
 
 async function resolveA2AWake(entry: WakeQueueEntry, messageStore: IMessageStore): Promise<TurnCustodyWakeProvenance> {
+  const resultWake = await resolveMultiMentionResultWake(entry, messageStore);
+  if (resultWake) return resultWake;
   const messageId = entry.a2aTriggerMessageId ?? entry.messageId;
   let fromCatId = entry.callerCatId;
   if (messageId) {
@@ -146,6 +156,56 @@ async function resolveA2AWake(entry: WakeQueueEntry, messageStore: IMessageStore
     messageId,
     fromCatId,
   });
+}
+
+/** A server-stored research summary returns evidence, without inventing a self-handoff. */
+async function resolveMultiMentionResultWake(
+  entry: WakeQueueEntry,
+  messageStore: IMessageStore,
+): Promise<TurnCustodyWakeProvenance | null> {
+  const prefix = 'multi-mention-result:';
+  const hasResultKey = entry.continuationKey?.startsWith(prefix) || entry.idempotencyKey?.startsWith(prefix);
+  let message: StoredMessage | null;
+  try {
+    message = entry.messageId ? await messageStore.getById(entry.messageId) : null;
+  } catch {
+    return hasResultKey ? missingQueueCarrier(entry) : null;
+  }
+  if (!hasResultKey && message?.source?.connector !== 'multi-mention-result') return null;
+  const meta = message?.source?.meta;
+  const requestId = typeof meta?.requestId === 'string' ? meta.requestId : '';
+  const key = `${prefix}${requestId}`;
+  if (
+    !requestId ||
+    !entry.userId ||
+    !entry.ownerAuthProvenance ||
+    !entry.callerCatId ||
+    !entry.a2aParentInvocationId ||
+    entry.source !== 'agent' ||
+    entry.targetCats.length !== 1 ||
+    entry.a2aTriggerMessageId ||
+    entry.continuationKey !== key ||
+    entry.idempotencyKey !== key ||
+    message?.source?.connector !== 'multi-mention-result' ||
+    message.id !== entry.messageId ||
+    message.threadId !== entry.threadId ||
+    message.userId !== entry.userId ||
+    message.catId !== entry.targetCats[0] ||
+    message.deletedAt ||
+    message._tombstone ||
+    meta?.callbackTo !== entry.targetCats[0] ||
+    meta?.initiator !== entry.callerCatId ||
+    meta?.ownerAuthProvenance !== entry.ownerAuthProvenance ||
+    meta?.sourceInvocationId !== entry.a2aParentInvocationId ||
+    typeof meta?.sourceParentInvocationId !== 'string' ||
+    !meta.sourceParentInvocationId ||
+    meta?.continuationKey !== key ||
+    meta?.callbackDelivery !== 'queue' ||
+    (meta?.requestStatus !== 'done' && meta?.requestStatus !== 'timeout')
+  ) {
+    return missingQueueCarrier(entry);
+  }
+  return { kind: 'non_obligation', source: 'multi_mention_result' };
 }
 
 function missingQueueCarrier(entry: WakeQueueEntry): TurnCustodyWakeProvenance {

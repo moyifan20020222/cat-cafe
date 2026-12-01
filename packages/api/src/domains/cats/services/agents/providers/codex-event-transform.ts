@@ -332,6 +332,7 @@ export function transformCodexEvent(
       catId,
       toolName: 'command_execution',
       toolInput: { command },
+      ...(typeof item.id === 'string' ? { toolUseId: item.id } : {}),
       timestamp: Date.now(),
     };
   }
@@ -399,6 +400,14 @@ export function transformCodexEvent(
       type: 'tool_result',
       catId,
       content: sections.join('\n'),
+      toolName: 'command_execution',
+      ...(typeof item.id === 'string' ? { toolUseId: item.id } : {}),
+      toolResultStatus:
+        status === 'failed' || status === 'error' || (exitCode !== null && exitCode !== 0)
+          ? 'error'
+          : exitCode === 0
+            ? 'ok'
+            : 'unknown',
       timestamp: Date.now(),
     };
   }
@@ -428,13 +437,15 @@ export function transformCodexEvent(
     const resultError =
       typeof result?.Err === 'string'
         ? result.Err
-        : (status === 'failed' || status === 'error') && typeof itemError?.message === 'string'
-          ? itemError.message
-          : status === 'failed' || status === 'error'
-            ? textParts.length === 1
-              ? textParts[0]
-              : undefined
-            : undefined;
+        : result?.Err != null
+          ? JSON.stringify(result.Err)
+          : (status === 'failed' || status === 'error') && typeof itemError?.message === 'string'
+            ? itemError.message
+            : status === 'failed' || status === 'error'
+              ? textParts.length === 1
+                ? textParts[0]
+                : undefined
+              : undefined;
     const approvalFailure = resultError
       ? classifyCodexGithubAppApprovalFailure({
           server,
@@ -454,7 +465,11 @@ export function transformCodexEvent(
     const toolLabel = `mcp:${server}/${tool}`;
     // F153 Phase J AC-J2: map Codex item.status → structured ToolResultStatus + carry item.id.
     const toolResultStatus: 'ok' | 'error' | 'unknown' =
-      status === 'completed' ? 'ok' : status === 'failed' || status === 'error' ? 'error' : 'unknown';
+      status === 'failed' || status === 'error' || result?.isError === true || result?.Err != null
+        ? 'error'
+        : status === 'completed'
+          ? 'ok'
+          : 'unknown';
     const toolResult: AgentMessage = {
       type: 'tool_result',
       catId,

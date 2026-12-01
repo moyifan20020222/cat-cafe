@@ -1,0 +1,9 @@
+setId: agent-run-core
+title: Agent 一次执行的通用行为
+description: >
+  bad-case 与 baseline 的混合集，覆盖工具选择、上下文预算、重复调用、工具失败。
+  全部由 eval-case-freeze 从真实 invocation 冻结而来；本目录暂无题，用 README 里的命令加第一道。
+status: collecting
+splitPolicy: >
+  dev 用于日常回归；holdout 只用于验收，不参与挑改动。当前 holdout 只是标记，尚无代码级隔离（F302 AC-B2）。
+owner: maine-coon

@@ -5,7 +5,6 @@
 
 // 必须最先 import：Node 24.16 undici setTypeOfService EINVAL 崩溃防护（见文件头注释）
 import './settos-guard.js';
-import type { DurableCandidate } from './domains/memory/AbstractiveSummaryClient.js';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -185,6 +184,7 @@ import { ActivityTracker } from './domains/health/ActivityTracker.js';
 import { shouldTrackApiActivity } from './domains/health/activity-route-filter.js';
 import { HumanDispositionFeedbackContextService } from './domains/human-disposition/HumanDispositionFeedbackContextService.js';
 import { HumanDispositionLedger } from './domains/human-disposition/HumanDispositionLedger.js';
+import type { DurableCandidate } from './domains/memory/AbstractiveSummaryClient.js';
 import { createDeferredPersonMemoryDailyTaskSpec } from './domains/memory/DeferredPersonMemoryDailyTaskSpec.js';
 import { EntityRegistryStore } from './domains/memory/EntityRegistry.js';
 import { sharedProactiveCandidateNudgeReceiptStore } from './domains/memory/entity-nudge-state.js';
@@ -2282,6 +2282,8 @@ async function main(): Promise<void> {
     ...(a2aDispatchDispositionService ? { a2aDispatchDispositionService } : {}),
     ...(freshnessReinvokeCheck ? { freshnessReinvokeCheck } : {}),
     turnExecutionStore,
+    contextManifestStore: memoryServices.contextManifestStore,
+    evalRunStore: memoryServices.evalRunStore,
     ...(freshnessStateStore ? { freshnessStateStore } : {}),
     ...(providerNativeFreshnessFactory ? { providerNativeFreshnessFactory } : {}),
     ...(freshnessEventLog ? { freshnessEventLog } : {}),
@@ -2334,6 +2336,11 @@ async function main(): Promise<void> {
     queueCustodyCoordinator,
     turnExecutionStore,
     log: app.log,
+    // F302: the terminal hop closes the run row opened by invoke-single-cat.
+    // Without this the row stays `running` forever — the store being optional
+    // made the omission silent, which is why it went unnoticed until A-2.
+    evalRunStore: memoryServices.evalRunStore,
+    transcriptReader,
     threadStore:
       threadStore as unknown as import('./domains/cats/services/agents/invocation/QueueProcessor.js').ThreadStoreLike,
     sessionContinuationCoordinator,
@@ -2685,6 +2692,10 @@ async function main(): Promise<void> {
     retryAuthorityPreflight,
     retryAuthorityCommitter,
     sessionContinuationCoordinator,
+    // F302: the direct-route path closes its own run rows; without these two a
+    // direct invocation would sit at `running` and skew every dashboard average.
+    evalRunStore: memoryServices.evalRunStore,
+    transcriptReader,
     ...(f101GameStore ? { gameStore: f101GameStore } : {}),
     ...(f101SharedDriver ? { autoPlayer: f101SharedDriver } : {}),
     holdBallCancelDeps: { dynamicTaskStore, taskRunner: taskRunnerV2 },
@@ -2863,7 +2874,11 @@ async function main(): Promise<void> {
     metricsSnapshotStore: telemetryHandle.metricsSnapshotStore ?? undefined,
     checkReadiness,
     groundingSampleStore: getGroundingSampleStore(),
+    contextManifestStore: memoryServices.contextManifestStore,
   });
+  // F302 Phase A: read-only run ledger (descriptive only — no scores, no verdict).
+  const { evalRunRoutes } = await import('./routes/eval-runs.js');
+  await app.register(evalRunRoutes, { evalRunStore: memoryServices.evalRunStore });
   // F192 Phase E-hub: harness eval verdict lifecycle surface.
   // F192 OQ-21: late-bound holder for ConnectorInvokeTrigger — eval-hub routes
   // register before invokeTrigger is created (line ~2600). Manual trigger route
@@ -3888,6 +3903,10 @@ async function main(): Promise<void> {
     turnExecutionStore,
     invocationTracker,
     deliveryCursorStore,
+    // F301: measure whether spilled ranges are actually resumed by the model.
+    contextManifestStore: memoryServices.contextManifestStore,
+    // F302: close the run ledger with authoritative usage at the terminal hop.
+    evalRunStore: memoryServices.evalRunStore,
     validateRepo,
     validatePr,
     validateIssue,
@@ -4898,7 +4917,12 @@ async function main(): Promise<void> {
     resolveSessionSealLiveness: (threadId, ownerUserId) =>
       activeExecutionService.resolveWorkingPresence(threadId, ownerUserId),
   });
-  await app.register(sessionTranscriptRoutes, { sessionChainStore, threadStore, transcriptReader });
+  await app.register(sessionTranscriptRoutes, {
+    sessionChainStore,
+    threadStore,
+    transcriptReader,
+    contextManifestStore: memoryServices.contextManifestStore,
+  });
   await app.register(externalRuntimeSessionsRoutes, { sessionChainStore, runtimeSessionStore, threadStore });
   const hookToken = process.env.CAT_CAFE_HOOK_TOKEN || '';
   await app.register(sessionHooksRoutes, {

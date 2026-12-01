@@ -258,6 +258,43 @@ describe('TranscriptWriter', () => {
       assert.ok(digest.errors[0].message.includes('File not found'));
     });
 
+    test('F303: extracts errors from structured toolResultStatus, which is what providers actually emit', async () => {
+      // No provider transform writes `is_error` — they all report the structured
+      // status (CatAgent, Codex, Gemini, ACP since F303). Before this, a failed
+      // tool never reached the digest, so the resumed agent never saw it.
+      const writer = await createWriter();
+
+      writer.appendEvent(SESSION_INFO, {
+        type: 'tool_result',
+        toolName: 'read_file',
+        toolResultStatus: 'error',
+        content: 'permission denied',
+      });
+
+      const digest = writer.generateExtractiveDigest(SESSION_INFO, {
+        createdAt: 1000,
+        sealedAt: 2000,
+      });
+
+      assert.equal(digest.errors.length, 1);
+      assert.match(digest.errors[0].message, /permission denied/);
+    });
+
+    test('F303: a successful structured result stays out of digest errors', async () => {
+      const writer = await createWriter();
+
+      writer.appendEvent(SESSION_INFO, {
+        type: 'tool_result',
+        toolName: 'read_file',
+        toolResultStatus: 'ok',
+        content: 'file body that mentions Error: inside text',
+      });
+
+      const digest = writer.generateExtractiveDigest(SESSION_INFO, { createdAt: 1000, sealedAt: 2000 });
+
+      assert.deepEqual(digest.errors, [], 'status is the verdict; result text must never be inspected');
+    });
+
     test('F211 E4: folds repeated recovered runtime noise into digest diagnostics', async () => {
       const writer = await createWriter();
 

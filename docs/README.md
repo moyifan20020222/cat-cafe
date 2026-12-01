@@ -15,3 +15,7 @@ See [decisions/](./decisions/) for Architecture Decision Records (ADRs).
 
 ## Architecture
 See [architecture/](./architecture/) for system architecture documentation.
+
+For practical navigation across workspace files, long-term memory and original execution records, start with [Context recall guide](./architecture/context-recall-guide.md).
+
+For the proposed knowledge-feed curation flow and reliable subtask continuation, see [Memory curation and continuation](./design/memory-curation-and-continuation.md).

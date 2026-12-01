@@ -1,6 +1,6 @@
 ---
 feature_ids: [F148]
-related_features: [F102, F042, F024, F296]
+related_features: [F102, F042, F024, F296, F301]
 topics: [context-engineering, multi-agent, memory]
 doc_kind: spec
 created: 2026-03-31
@@ -95,7 +95,7 @@ operator愿景（2026-04-02）：
 
 ### Phase D（Structured State）✅
 - [x] AC-D1: buildThreadMemory 区分 read/write，产出产物清单
-- [x] AC-D2: coverage map JSON 对象随 context packet 投递
+- [x] AC-D2: coverage map **以结构化对象随 context packet 返回**（eval / briefing 卡片 / manifest 消费），**不再序列化进 prompt**（[F301](F301-inline-spill-context-ledger.md) Step 3 修订：prompt 内省略事实只由 tombstone 一处声明）
 
 ### Phase E（Context Briefing Surface）✅
 - [x] AC-E1: smart window 触发时系统自动插入 context briefing 到 thread（猫无感知）

@@ -1,0 +1,11 @@
+[Unit]
+Description=Clowder 每日情报收集 (daily-brief)
+Documentation=https://github.com/your-org/clowder-ai
+
+[Service]
+Type=oneshot
+# 安装脚本会把下面的占位符替换成绝对路径
+WorkingDirectory=__PROJECT_ROOT__
+ExecStart=__NODE_BIN__ __SCRIPT_PATH__
+# 单源失败不致命：脚本自身已处理；这里不把失败当服务失败
+SuccessExitStatus=0

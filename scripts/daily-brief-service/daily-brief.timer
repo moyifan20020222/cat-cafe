@@ -1,0 +1,12 @@
+[Unit]
+Description=每天 09:00 触发 Clowder 每日情报收集
+Documentation=https://github.com/your-org/clowder-ai
+
+[Timer]
+# 每天 09:00（本地时区）。改这里可调整触发时间。
+OnCalendar=*-*-* 09:00:00
+Persistent=true
+Unit=daily-brief.service
+
+[Install]
+WantedBy=timers.target

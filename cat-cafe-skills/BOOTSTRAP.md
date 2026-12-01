@@ -52,6 +52,7 @@ co-creation docs → co-creation-docs → direct push | merge-gate(docs PR)
 | `hyperfocus-brake` | operator健康提醒/三猫撒娇打断 | — |
 | `incident-response` | 闯祸了/不可挽回/人很难过 | — |
 | `image-generation` | 生成图片/画头像/AI 画图 | — |
+| `codebuddy-imagegen` | 明确指定 CodeBuddy CLI / ImageGen 生图 | — |
 | `self-evolution` | scope 守护/流程改进/知识沉淀 | — |
 | `vision-rescue` | 任务绝境/反复摆动/投降修辞/放弃愿景 | — |
 | `bootcamp-guide` | operator 新手训练营引导 | — |

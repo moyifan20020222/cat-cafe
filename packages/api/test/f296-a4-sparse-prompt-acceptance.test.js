@@ -291,7 +291,6 @@ describe('F296 AC-A4: sparse output is accepted at every entry point', () => {
       '[导航]', // baton + truth source + next step
       '[/导航]',
       '[对话历史增量', // window header (N omitted / M detailed)
-      '[Context Coverage Map]', // machine-readable coverage, no candidate bodies
       '[Thread Memory', // session summary text (no openQuestions)
       '[System: skipped', // tombstone for the omitted range
       '[Thread opener', // real thread messages selected as anchors
@@ -316,8 +315,11 @@ describe('F296 AC-A4: sparse output is accepted at every entry point', () => {
     assert.match(block, /下一步: cat_cafe_get_thread_context/, 'an exact drill entry survives');
     assert.match(block, /\[Related evidence — pointer only\]/, 'the retrieval entry survives as a pointer');
     assert.match(block, /\[System: skipped 49 messages/, 'the omitted range is stated, not silently dropped');
-    // …and the coverage map still reports the omitted range + a content-free count.
-    assert.match(block, /"recallPointer":\{"candidateCount":1\}/);
-    assert.ok(!block.includes('"openQuestion'), 'no lifecycle-less questions in the coverage map');
+    // F301 Step 3: coverage is stated exactly once (the tombstone). The JSON
+    // mirror moved to the invocation manifest, where it is queryable and costs
+    // nothing per turn.
+    assert.ok(!block.includes('[Context Coverage Map]'), 'the coverage JSON must not re-enter the window');
+    assert.equal(block.split('[System: skipped').length - 1, 1, 'the omitted range is stated exactly once');
+    assert.ok(!block.includes('openQuestion'), 'no lifecycle-less questions anywhere in the block');
   });
 });

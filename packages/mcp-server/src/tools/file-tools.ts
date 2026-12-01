@@ -11,6 +11,7 @@ import * as path from 'node:path';
 import { createInterface } from 'node:readline';
 import { z } from 'zod';
 import { ensureDir, isPathAllowed } from '../utils/path-validator.js';
+import { recallCall } from './recall-navigation.js';
 
 const defineTool = defineMcpMigrationFactory('file-tools.ts', undefined, {
   resourceFamily: 'evidence-navigation',
@@ -228,6 +229,7 @@ export async function handleReadFileSlice(input: {
 
   const lines: string[] = [];
   let currentLine = 0;
+  let hasMore = false;
   const stream = fs.createReadStream(filePath, { encoding: 'utf-8' });
   const reader = createInterface({ input: stream, crlfDelay: Infinity });
 
@@ -236,6 +238,7 @@ export async function handleReadFileSlice(input: {
       currentLine++;
       if (currentLine < input.startLine) continue;
       if (currentLine > endLine) {
+        hasMore = true;
         reader.close();
         stream.destroy();
         break;
@@ -252,7 +255,10 @@ export async function handleReadFileSlice(input: {
   }
 
   const actualEndLine = input.startLine + lines.length - 1;
-  return successResult(`File slice: ${displayPath}:${input.startLine}-${actualEndLine}\n${lines.join('\n')}`);
+  const next = hasMore
+    ? `\nnext: ${recallCall('cat_cafe_read_file_slice', { path: displayPath, startLine: actualEndLine + 1, endLine: actualEndLine + requestedLines })}`
+    : '';
+  return successResult(`File slice: ${displayPath}:${input.startLine}-${actualEndLine}\n${lines.join('\n')}${next}`);
 }
 
 /**
@@ -383,7 +389,8 @@ export const fileSliceTools = [
     name: 'cat_cafe_read_file_slice',
     description:
       'Read a bounded line range from a file within allowed directories. ' +
-      'Use after search_evidence returns a sourcePath. Read-only; returns numbered lines and refuses large ranges.',
+      'Use when search_evidence returns a sourcePath or when continuing a workspace/memory document. ' +
+      'NOT for: searching unknown paths. Output: numbered source lines and an executable next call when more lines remain; read-only and refuses large ranges.',
     inputSchema: readFileSliceInputSchema,
     handler: handleReadFileSlice,
     governance: {

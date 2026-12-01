@@ -29,6 +29,13 @@ export interface AcpSessionState {
   emittedToolUseByCallId: Set<string>;
   /** toolCallIds that have already emitted a final `tool_result`. */
   finalEmittedByCallId: Set<string>;
+  /**
+   * F303 liveness: last time a `tool_progress` was emitted per toolCallId.
+   * A progress update is the only evidence that a running call is still alive,
+   * but it is not worth a transcript line each time — the receipt only needs
+   * the most recent timestamp.
+   */
+  lastProgressEmitAtByCallId: Map<string, number>;
   /** Accumulated thinking text — flushed as a single event when a non-thinking event arrives. */
   thinkingBuffer: string;
   /**
@@ -45,6 +52,7 @@ export function createAcpSessionState(): AcpSessionState {
   return {
     emittedToolUseByCallId: new Set<string>(),
     finalEmittedByCallId: new Set<string>(),
+    lastProgressEmitAtByCallId: new Map<string, number>(),
     thinkingBuffer: '',
     scratchpadDetected: false,
     textTail: '',
@@ -92,6 +100,49 @@ export function flushAcpThinking(state: AcpSessionState, catId: CatId, metadata:
 /** F197 KD-6: final判定仅认 status ∈ {completed, failed}. no-status content NOT final. */
 function isFinalStatus(status: unknown): status is 'completed' | 'failed' {
   return status === 'completed' || status === 'failed';
+}
+
+/**
+ * Minimum gap between two `tool_progress` emissions for the same call.
+ *
+ * A progress blurb is often rewritten many times per second; the receipt needs
+ * "it was alive at T", not every T. Two seconds is short enough that a 120s
+ * silence threshold is never masked by throttling.
+ */
+const PROGRESS_EMIT_INTERVAL_MS = 2_000;
+
+/**
+ * F303 AC-3: ACP already tells us whether the call succeeded — `status` is a
+ * structured field, not result text. Map it straight onto the unified
+ * `toolResultStatus` so downstream (spans, `eval_run_tools`, receipts) never has
+ * to guess from the body. Only `failed` is an error; F153 AC-J1 forbids
+ * inferring failure from content.
+ */
+function resultStatusOf(status: 'completed' | 'failed'): 'ok' | 'error' {
+  return status === 'failed' ? 'error' : 'ok';
+}
+
+function toolProgressMessage(
+  state: AcpSessionState | undefined,
+  catId: CatId,
+  toolName: string | undefined,
+  toolCallId: string | undefined,
+  metadata: MessageMetadata,
+  now: number,
+): AgentMessage | null {
+  if (state && toolCallId) {
+    const lastEmit = state.lastProgressEmitAtByCallId.get(toolCallId);
+    if (lastEmit !== undefined && now - lastEmit < PROGRESS_EMIT_INTERVAL_MS) return null;
+    state.lastProgressEmitAtByCallId.set(toolCallId, now);
+  }
+  return {
+    type: 'tool_progress',
+    catId,
+    ...(toolName !== undefined ? { toolName } : {}),
+    ...(toolCallId !== undefined ? { toolUseId: toolCallId } : {}),
+    metadata,
+    timestamp: now,
+  };
 }
 
 /** Extract tool name from ACP event, tolerating field name variants across CLI versions. */
@@ -147,9 +198,7 @@ export function transformAcpEvent(
   // Flush accumulated thinking before any non-thinking event.
   // Mirrors claude-ndjson-parser's thinkingBuffer → content_block_stop pattern.
   const flushPending =
-    state && state.thinkingBuffer && sessionUpdate !== 'agent_thought_chunk'
-      ? flushAcpThinking(state, catId, metadata)
-      : null;
+    state?.thinkingBuffer && sessionUpdate !== 'agent_thought_chunk' ? flushAcpThinking(state, catId, metadata) : null;
 
   /** Wrap result with flushed thinking (if any) — returns array when both exist. */
   function withFlush(msg: AgentMessage | AgentMessage[] | null): AgentMessage | AgentMessage[] | null {
@@ -242,6 +291,9 @@ export function transformAcpEvent(
         catId,
         ...(toolName !== undefined ? { toolName } : {}),
         ...(toolInput !== undefined ? { toolInput } : {}),
+        // F303 AC-3: carry the native call id so tool_use ↔ tool_result pairs by
+        // identity instead of FIFO — concurrent same-name calls mis-pair otherwise.
+        ...(toolCallId !== undefined ? { toolUseId: toolCallId } : {}),
         metadata,
         timestamp: now,
       };
@@ -255,6 +307,8 @@ export function transformAcpEvent(
           type: 'tool_result',
           catId,
           ...(toolName !== undefined ? { toolName } : {}),
+          ...(toolCallId !== undefined ? { toolUseId: toolCallId } : {}),
+          toolResultStatus: resultStatusOf(status),
           content: content?.text ?? '',
           metadata,
           timestamp: now,
@@ -286,11 +340,16 @@ export function transformAcpEvent(
       // F197 AC-A4 / KD-6: only status ∈ {completed, failed} is final. No-status
       // fallback removed — progress content is NOT promoted to result.
       if (!final) {
-        // F197 AC-A2 / KD-5: progress update for known toolCallId → drop (don't
-        // re-emit tool_use to avoid double-pending in Recall sidebar).
+        // F197 AC-A2 / KD-5: progress update for known toolCallId → do not
+        // re-emit tool_use (that would double-pending in the Recall sidebar).
+        // F303: it is still evidence that the call is alive, so it becomes a
+        // `tool_progress` instead of nothing. Dropping it outright made a
+        // running tool indistinguishable from a hung one after the fact.
         // For unknown toolCallId without state tracking, fall back to legacy
         // tool_use emission so we don't silently lose first observation of a tool.
-        if (alreadyHasToolUse) return withFlush(null);
+        if (alreadyHasToolUse) {
+          return withFlush(toolProgressMessage(state, catId, toolName, toolCallId, metadata, now));
+        }
         if (state && toolCallId) {
           // First observation with no final status — emit tool_use, register state
           state.emittedToolUseByCallId.add(toolCallId);
@@ -299,6 +358,7 @@ export function transformAcpEvent(
           type: 'tool_use',
           catId,
           ...(toolName !== undefined ? { toolName } : {}),
+          ...(toolCallId !== undefined ? { toolUseId: toolCallId } : {}),
           metadata,
           timestamp: now,
         });
@@ -313,6 +373,10 @@ export function transformAcpEvent(
         type: 'tool_result',
         catId,
         ...(toolName !== undefined ? { toolName } : {}),
+        ...(toolCallId !== undefined ? { toolUseId: toolCallId } : {}),
+        // F303 AC-3: `failed` is a structured verdict — record it instead of
+        // leaving every ACP result looking like a success.
+        toolResultStatus: resultStatusOf(status),
         content: content?.text ?? '',
         metadata,
         timestamp: now,
@@ -338,6 +402,7 @@ export function transformAcpEvent(
           type: 'tool_use',
           catId,
           ...(toolName !== undefined ? { toolName } : {}),
+          ...(toolCallId !== undefined ? { toolUseId: toolCallId } : {}),
           metadata,
           timestamp: now,
         },

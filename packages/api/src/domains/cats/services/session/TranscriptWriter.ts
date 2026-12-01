@@ -378,8 +378,10 @@ export class TranscriptWriter {
       }
 
       // Error events — AgentMessage uses type='error'+error field;
-      // raw NDJSON uses type='tool_result'+is_error+content
-      if (evtType === 'tool_result' && evt.is_error) {
+      // raw NDJSON uses type='tool_result'+is_error+content, and every current
+      // provider transform reports the structured `toolResultStatus` instead.
+      // Without the second clause a failed tool never reaches the digest at all.
+      if (evtType === 'tool_result' && (evt.is_error === true || evt.toolResultStatus === 'error')) {
         const evtContent = evt.content;
         const message = typeof evtContent === 'string' ? evtContent : JSON.stringify(evtContent);
         recordDigestErrorOrNoise(noiseGroups, errors, {

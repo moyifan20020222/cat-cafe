@@ -1,7 +1,7 @@
 ---
 name: cross-cat-handoff
 tips_exempt: harness-internal successor routing convention; no distinct end-user capability surface
-description: "跨猫交接与 review 双路由。Use when: 交接、exact-HEAD external PR review task 或 PR tracking。Not for: 自己任务。Output: 五件套 + formal/advisory 分类 + provenance 路由。"
+description: "跨猫有界辅助、责任交接与 review 双路由。Use when: 明确请求另一只猫辅助、交接、exact-HEAD external PR review task 或 PR tracking。Not for: 当前工具可完成的单次检索/摘要、自己任务。Output: 有界辅助请求或完整交接五件套；review 附 formal/advisory 分类与 provenance 路由。"
 triggers:
   - "交接"
   - "传话"
@@ -17,9 +17,17 @@ triggers:
 
 **Core principle:** 交接不能只写"改了什么"。没有 Why = 接手方无法判断 = 低效协作。
 
+## 辅助请求与责任移交
+
+一次文章检索、读取或摘要先由当前猫调用工具完成。明确需要独立专长、上下文隔离或用户要求协作时，再发有界辅助请求：问题与输入、范围与权限、交付物、停止条件、返回对象。只读请求默认不实现、不递归转派、不新建 thread；由请求猫核验来源并负责最终汇总。
+
+同 thread 的跨猫 @ 仍会转移当前串行球权；辅助任务结束后按约定回原请求猫，不能假定请求猫一直在后台等待或自动恢复。CLI 子代理是另一条执行路径，不把它的完成当作 Clowder 跨猫回调证明。
+
+子任务缺少输入或无法执行时，把具体缺口、影响和已有结果交回直接调用者；必要时逐级回传，由用户级任务当前负责人审查、查现有来源并统一向用户提问。任意猫都可在不同任务当主/子 Agent；创建下游子任务只增加对子任务的组织责任，不自动取得上游对用户的沟通或交付责任，显式责任交接才更换负责人。需要结构化选项时加载 `rich-messaging`。等待必需答复时暂停依赖步骤，独立工作继续；不把用户未答或卡片已展示当作默认同意。
+
 ## 五件套（必须全部包含）
 
-每次交接/传话/review 请求必须包含：
+完整责任交接和 review 请求必须包含五件套。有界检索也保留问题、依据和下一步，但 Tradeoff / Open Questions 可在没有实质内容时写“无”，不为凑齐字段扩展任务。
 
 | # | 项目 | 说明 | 示例 |
 |---|------|------|------|
@@ -124,7 +132,7 @@ merge-gate 或 clean-stop，不需要再 `@reviewer` 证明收到。礼貌 ACK �
 ```
 BEFORE 发送交接/传话/review请求:
 
-1. SCAN: 检查消息是否包含五件套
+1. SCAN: 判断是有界辅助还是完整交接；前者检查范围/权限/交付/终点/返回对象，后者检查五件套
 2. MISSING: 识别缺失项
 3. BLOCK: 如有缺失，阻止发送并提示补充
 4. PASS: 全部包含，允许发送

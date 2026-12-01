@@ -40,6 +40,7 @@ import {
   ensureTerminalStatus,
   RouteChainCompletionTracker,
 } from '../domains/cats/services/agents/invocation/ensureTerminalStatus.js';
+import { closeEvalRuns } from '../domains/cats/services/agents/invocation/eval-run-observer.js';
 import { getThreadLiveInvocations } from '../domains/cats/services/agents/invocation/getThreadLiveInvocations.js';
 import type { InvocationQueue } from '../domains/cats/services/agents/invocation/InvocationQueue.js';
 import type { InvocationRegistry } from '../domains/cats/services/agents/invocation/InvocationRegistry.js';
@@ -84,6 +85,7 @@ import { GameOrchestrator } from '../domains/cats/services/game/GameOrchestrator
 import { WerewolfLobby } from '../domains/cats/services/game/werewolf/WerewolfLobby.js';
 import type { AgentRouter } from '../domains/cats/services/index.js';
 import { getPushNotificationService } from '../domains/cats/services/push/PushNotificationService.js';
+import type { TranscriptReader } from '../domains/cats/services/session/TranscriptReader.js';
 import type { DeliveryCursorStore } from '../domains/cats/services/stores/ports/DeliveryCursorStore.js';
 import type { IDraftStore } from '../domains/cats/services/stores/ports/DraftStore.js';
 import type { IGameStore } from '../domains/cats/services/stores/ports/GameStore.js';
@@ -103,6 +105,7 @@ import {
   isSystemUserMessage,
 } from '../domains/cats/services/stores/visibility.js';
 import { mergeTokenUsage, type TokenUsage } from '../domains/cats/services/types.js';
+import type { IEvalRunStore } from '../domains/memory/EvalRunStore.js';
 import { buildThreadDeepLink } from '../infrastructure/connectors/connector-command-helpers.js';
 import { createModuleLogger } from '../infrastructure/logger.js';
 import { buildCancelMessages, type SocketManager } from '../infrastructure/websocket/index.js';
@@ -256,6 +259,14 @@ export interface MessagesRoutesOptions {
   retryAuthorityCommitter?: Pick<WaitContinuationRetryCommitter, 'commit'>;
   /** ADR-042: canonical supplement truth used to hydrate original-bubble status on F5/history reads. */
   freshnessClosureStore?: Pick<FreshnessClosureStore, 'listSupplementsByThread'>;
+  /**
+   * F302: run ledger for the direct-route path. The queued path closes its own
+   * rows in QueueProcessor; without this hook a direct invocation keeps its row
+   * at `running` forever and the dashboard shows a call that never ended.
+   */
+  evalRunStore?: IEvalRunStore;
+  /** F302 A-2: transcript reader used to backfill the tool layer of a closed run. */
+  transcriptReader?: TranscriptReader;
   /** F224: Shared continuation lifecycle coordinator for direct immediate invocations. */
   sessionContinuationCoordinator?: SessionContinuationCoordinatorLike;
   /** Test/diagnostic override for releasing invocations that never produce a provider/session event. */
@@ -1438,6 +1449,9 @@ export const messagesRoutes: FastifyPluginAsync<MessagesRoutesOptions> = async (
 
         // F39: Track final status for queue auto-dequeue
         let finalStatus: 'succeeded' | 'failed' | 'canceled' | 'canceled_by_user' = 'failed';
+        // F8: per-cat usage. Declared before the try so the `finally` that closes
+        // the run row can still see what was billed when the turn throws.
+        const collectedUsage = new Map<string, TokenUsage>();
         const terminalDispositions = new PerCatTerminalDispositionCollector({
           targetCatIds: targetCats,
           isCanceled: (catId) => opts.invocationTracker?.getSlotState?.(resolvedThreadId, catId) === 'canceled',
@@ -1531,8 +1545,6 @@ export const messagesRoutes: FastifyPluginAsync<MessagesRoutesOptions> = async (
           let intentModeBroadcast = false;
           // P1-2: track persistence failures across generator boundary
           const persistenceContext: PersistenceContext = { failed: false, errors: [] };
-          // F8: collect per-cat token usage from done events
-          const collectedUsage = new Map<string, TokenUsage>();
           // F070: track governance block errorCode for recoverable failure marking
           let governanceErrorCode: string | undefined;
 
@@ -2051,6 +2063,22 @@ export const messagesRoutes: FastifyPluginAsync<MessagesRoutesOptions> = async (
         } finally {
           clearStartupWatchdog();
           clearInterval(heartbeatInterval);
+          // F302: close this request's run rows. Same helper the queued path
+          // uses, so a run's terminal shape does not depend on which entry point
+          // served the turn. Fires the transcript tool scan in the background.
+          closeEvalRuns(
+            {
+              ...(opts.evalRunStore ? { evalRunStore: opts.evalRunStore } : {}),
+              ...(opts.transcriptReader ? { transcriptReader: opts.transcriptReader } : {}),
+              log,
+            },
+            createResult.invocationId,
+            {
+              status: finalStatus,
+              usageByCat: collectedUsage,
+              terminalReason: finalStatus === 'failed' ? 'direct_path_error' : null,
+            },
+          );
           opts.invocationTracker?.completeAll(resolvedThreadId, targetCats, controller);
           // Preserve the normal ordering (terminal truth + continuation commit before the next
           // Queue turn), but never let an unbounded bookkeeping await erase the only drain signal.

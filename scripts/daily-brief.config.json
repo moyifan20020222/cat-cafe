@@ -1,0 +1,116 @@
+{
+  "version": 1,
+  "_comment": "每日情报收集『交互板』配置：改这里即可增删采集主题与偏好，无需动代码。dashboard 会自动读写本文件（pnpm daily:board）。",
+  "settings": {
+    "outputDir": "data/daily-brief",
+    "windowDays": 1,
+    "fetchTimeoutMs": 10000,
+    "steamNewsCount": 6,
+    "scheduleHint": "09:00",
+    "glossary": true,
+    "enrichDanger": true
+  },
+  "preferences": {
+    "steam": {
+      "watchedGames": [
+        { "appId": 730, "name": "Counter-Strike 2" },
+        { "appId": 570, "name": "Dota 2" },
+        { "appId": 593110, "name": "Sid Meier's Civilization VI" },
+        { "appId": 1086940, "name": "Baldur's Gate 3" },
+        { "appId": 1091500, "name": "Cyberpunk 2077" },
+        { "appId": 1172470, "name": "Apex Legends" },
+        { "appId": 1245620, "name": "Elden Ring" },
+        { "appId": 892970, "name": "Valheim" }
+      ],
+      "favoriteGenres": ["Action", "RPG", "Strategy", "Roguelike", "Co-op"],
+      "alertTriggers": ["update", "patch", "free-weekend", "discount", "new-release"]
+    },
+    "aiSecurity": {
+      "minDanger": "medium",
+      "focusEcosystems": ["pip", "npm"]
+    }
+  },
+  "topics": [
+    {
+      "id": "ai-cve",
+      "label": "AI 安全漏洞 (NVD CVE)",
+      "type": "nvd",
+      "enabled": true,
+      "keywords": [
+        "AI",
+        "LLM",
+        "machine learning",
+        "inference",
+        "large language model"
+      ],
+      "severityMin": "LOW"
+    },
+    {
+      "id": "ai-advisory",
+      "label": "AI 相关包安全公告 (GitHub Advisory)",
+      "type": "github-advisory",
+      "enabled": true,
+      "ecosystems": ["pip", "npm"],
+      "keywords": ["llm", "ai", "machine learning", "inference", "agent"],
+      "severityMin": "LOW"
+    },
+    {
+      "id": "ai-news-rss",
+      "label": "AI 安全新闻 (RSS · 纯 Node 自洽)",
+      "type": "rss",
+      "enabled": true,
+      "feeds": [
+        "https://feeds.feedburner.com/TheHackersNews",
+        "https://www.bleepingcomputer.com/feed/",
+        "https://krebsonsecurity.com/feed/",
+        "https://www.schneier.com/feed/"
+      ],
+      "keywords": ["AI", "LLM", "machine learning", "大模型", "人工智能", "model"],
+      "note": "纯 Node 可采集，不再依赖 WebSearch；仅保留命中关键词的 AI 相关条目。"
+    },
+    {
+      "id": "steam-updates",
+      "label": "Steam 游戏更新 / 补丁（关注清单）",
+      "type": "steam",
+      "enabled": true,
+      "appIdsFrom": "preferences.steam.watchedGames",
+      "newsCount": 6
+    },
+    {
+      "id": "steam-discover",
+      "label": "Steam 偏好类型新游 / 特惠推荐",
+      "type": "steam-discover",
+      "enabled": true,
+      "genresFrom": "preferences.steam.favoriteGenres",
+      "includeNewRelease": true,
+      "includeSpecials": true
+    },
+    {
+      "id": "ai-news",
+      "label": "AI 安全新闻 (WebSearch · 仅 WorkBuddy 路径)",
+      "type": "websearch",
+      "enabled": false,
+      "queries": [
+        "AI 安全漏洞 今日",
+        "LLM 安全 披露"
+      ],
+      "note": "CLI 不支持 WebSearch；此主题仅 WorkBuddy agent 路径生效，纯 Node 执行时会被跳过。"
+    }
+  ],
+  "notifier": {
+    "webhook": "",
+    "webhookType": "feishu",
+    "email": ""
+  },
+  "alert": {
+    "windowHours": 48,
+    "steamWindowHours": 24,
+    "sourceFailThreshold": 3
+  },
+  "llm": {
+    "baseUrl": "https://api.openai.com/v1",
+    "model": "gpt-4o-mini",
+    "apiKey": "",
+    "_comment": "加工层 LLM 增强：apiKey 留空则走规则模板；可用环境变量 LLM_API_KEY / LLM_BASE_URL / LLM_MODEL 覆盖（支持任意 OpenAI 兼容端点，如 DeepSeek、Moonshot、本地 llama）。"
+  }
+}

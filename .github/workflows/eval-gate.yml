@@ -1,0 +1,88 @@
+name: Eval Gate
+
+# F302 — re-scores the frozen cases on every change.
+#
+# Why a separate workflow instead of a job in ci.yml:
+#   1. ci.yml ignores `docs/**`, and the datasets live under
+#      docs/harness-feedback/eval-datasets/. A PR that only edits cases would be
+#      skipped by the main workflow, which is exactly the PR this gate exists for.
+#   2. This job needs no database, no network and no provider, so it stays fast
+#      and can run on every PR.
+#
+# No `paths:` filter on purpose. A path-filtered workflow that does not run
+# leaves a required status check pending forever, and "Expected — waiting" is a
+# worse failure mode than spending two minutes of install on a docs PR.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: eval-gate-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  # Needed to post the paired diff on the PR. Fork PRs get a read-only token;
+  # that step is allowed to fail without failing the job.
+  pull-requests: write
+
+jobs:
+  gate:
+    name: Frozen cases
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @cat-cafe/shared build
+      - run: pnpm --filter @cat-cafe/api build
+
+      # The gate proves itself before it judges anything else.
+      - name: Gate self-tests
+        working-directory: packages/api
+        env:
+          CAT_CAFE_DISABLE_SHARED_STATE_PREFLIGHT: '1'
+        run: >-
+          bash ./scripts/with-test-home.sh
+          node --import $(pwd)/test/helpers/setup-cat-registry.js
+          --test --test-timeout=60000
+          test/f302-eval-fixture-replay.test.js test/f302-eval-gate.test.js
+
+      # Absolute path on purpose: `pnpm --filter` runs in packages/api, so a
+      # relative path would land there and the upload step below would find
+      # nothing (silently — `if-no-files-found: ignore`).
+      - name: Score frozen cases
+        run: >-
+          pnpm --filter @cat-cafe/api eval:gate --all
+          --markdown "$GITHUB_WORKSPACE/eval-gate-report.md"
+
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: eval-gate-report
+          path: eval-gate-report.md
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Comment the paired diff on the PR
+        if: github.event_name == 'pull_request' && always()
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          if [ ! -f "$GITHUB_WORKSPACE/eval-gate-report.md" ]; then
+            echo "no report written; skipping comment"
+            exit 0
+          fi
+          gh pr comment "$PR_NUMBER" --body-file "$GITHUB_WORKSPACE/eval-gate-report.md"

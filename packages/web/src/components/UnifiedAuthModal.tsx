@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { useCodexModelCatalog } from '@/hooks/useCodexModelCatalog';
 import { apiFetch } from '@/utils/api-client';
 import type { BuiltinAccountClient, ProfileAuthType } from './hub-accounts.types';
 import { builtinClientLabel } from './hub-accounts.view';
@@ -11,7 +12,7 @@ import { formInputClass } from './mcp-form-helpers';
 
 const CLIENT_OPTIONS: BuiltinAccountClient[] = ['anthropic', 'openai', 'google', 'kimi', 'opencode', 'acp'];
 
-/** Suggested models per client — kept in sync with cat-template.json clientDefaults. */
+/** Fallback suggestions; OpenAI OAuth uses the live Codex CLI catalog when available. */
 const MODEL_SUGGESTIONS: Partial<Record<BuiltinAccountClient, string[]>> = {
   anthropic: [
     'claude-sonnet-4-6',
@@ -69,6 +70,7 @@ export function UnifiedAuthModal({ open, onClose, onCreated, editProfile, initia
   );
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const codexModelCatalog = useCodexModelCatalog(open && clientId === 'openai' && authMode === 'oauth');
 
   // Rehydrate form state when modal re-opens (same key but stale data)
   const prevOpenRef = useRef(open);
@@ -93,6 +95,11 @@ export function UnifiedAuthModal({ open, onClose, onCreated, editProfile, initia
   if (!open) return null;
 
   const isOAuth = authMode === 'oauth';
+  const suggestionClient = initialClientId ?? clientId;
+  const modelSuggestions =
+    isOAuth && suggestionClient === 'openai' && codexModelCatalog
+      ? codexModelCatalog.models.map((model) => model.slug)
+      : (MODEL_SUGGESTIONS[suggestionClient] ?? []);
 
   /** POSIX env var key: must start with uppercase or _, rest alphanumeric + _. */
   const ENV_KEY_RE = /^[A-Z_][A-Za-z0-9_]*$/;
@@ -343,24 +350,32 @@ export function UnifiedAuthModal({ open, onClose, onCreated, editProfile, initia
               minCount={0}
             />
             {/* Model suggestions for builtin clients */}
-            {isOAuth &&
-              (MODEL_SUGGESTIONS[initialClientId ?? clientId] ?? []).filter((m) => !models.includes(m)).length > 0 && (
-                <div className="mt-1.5 flex flex-wrap items-center gap-1">
-                  <span className="text-micro text-cafe-muted">推荐</span>
-                  {(MODEL_SUGGESTIONS[initialClientId ?? clientId] ?? [])
-                    .filter((m) => !models.includes(m))
-                    .map((m) => (
-                      <button
-                        key={m}
-                        type="button"
-                        onClick={() => setModels([...models, m])}
-                        className="rounded-full border border-dashed border-[var(--console-border-soft)] px-2 py-0.5 text-micro text-cafe-secondary transition hover:border-cafe-accent hover:text-cafe-accent"
-                      >
-                        + {m}
-                      </button>
-                    ))}
-                </div>
-              )}
+            {isOAuth && modelSuggestions.filter((m) => !models.includes(m)).length > 0 && (
+              <div className="mt-1.5 flex flex-wrap items-center gap-1">
+                <span className="text-micro text-cafe-muted">推荐</span>
+                {modelSuggestions
+                  .filter((m) => !models.includes(m))
+                  .map((m) => (
+                    <button
+                      key={m}
+                      type="button"
+                      onClick={() => setModels([...models, m])}
+                      className="rounded-full border border-dashed border-[var(--console-border-soft)] px-2 py-0.5 text-micro text-cafe-secondary transition hover:border-cafe-accent hover:text-cafe-accent"
+                    >
+                      + {m}
+                    </button>
+                  ))}
+              </div>
+            )}
+            {isOAuth && suggestionClient === 'openai' && codexModelCatalog ? (
+              <p className="mt-1 text-micro leading-4 text-cafe-muted" data-testid="codex-account-model-catalog-status">
+                {codexModelCatalog.freshness === 'fresh'
+                  ? `型号建议来自本机 Codex CLI ${codexModelCatalog.cliVersion ?? ''}。`
+                  : codexModelCatalog.freshness === 'stale'
+                    ? 'Codex CLI 模型目录暂时无法刷新，当前使用上次读取的结果。'
+                    : '无法读取 Codex CLI 模型目录，当前使用模板建议。'}
+              </p>
+            ) : null}
           </div>
 
           {/* F171: 高级配置 — collapsible env var injection */}

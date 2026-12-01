@@ -4,6 +4,7 @@ import { supportsCodexFastModel } from '@cat-cafe/shared';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { CatData } from '@/hooks/useCatData';
+import { codexModelSlugs, useCodexModelCatalog } from '@/hooks/useCodexModelCatalog';
 import { apiFetch } from '@/utils/api-client';
 import type { ConfigData } from './config-viewer-types';
 import type { TemplateCard } from './first-run-quest/TemplateStep';
@@ -82,10 +83,17 @@ export function HubCatEditor({ cat, draft, existingCats, hasDossier, open, onClo
     () => profiles.find((profile) => profile.id === cat?.accountRef) ?? null,
     [cat?.accountRef, profiles],
   );
+  const codexModelCatalog = useCodexModelCatalog(
+    open && form.clientId === 'openai' && !form.acpEnabled && selectedProfile?.authType === 'oauth',
+  );
   const modelOptions = useMemo(() => {
     if (form.clientId === 'antigravity') return [];
-    return selectedProfile?.models ?? [];
-  }, [form.clientId, selectedProfile]);
+    const profileModels = selectedProfile?.models ?? [];
+    if (form.clientId === 'openai' && selectedProfile?.authType === 'oauth' && !form.acpEnabled) {
+      return codexModelSlugs(codexModelCatalog, profileModels);
+    }
+    return profileModels;
+  }, [codexModelCatalog, form.acpEnabled, form.clientId, selectedProfile]);
   const showCodexSettings = form.clientId === 'openai';
   const codexSettingsEditable = !showCodexSettings || codexSettingsBaseline !== null;
 
@@ -665,6 +673,7 @@ export function HubCatEditor({ cat, draft, existingCats, hasDossier, open, onClo
             form={form}
             hasError={fieldErrors.account}
             modelOptions={modelOptions}
+            codexModelCatalog={codexModelCatalog}
             availableProfiles={availableProfiles}
             loadingProfiles={hasEmptyCreatableAccounts ? true : loadingProfiles}
             effectiveCodexCarrier={cat?.codexCarrier ?? null}

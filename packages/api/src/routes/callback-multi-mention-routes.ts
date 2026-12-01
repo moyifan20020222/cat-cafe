@@ -67,9 +67,11 @@ import {
 import type { SocketManager } from '../infrastructure/websocket/index.js';
 import { requireCallbackAuth } from './callback-auth-prehandler.js';
 import { resolveCallbackActionLeaseRef } from './callback-scope-helpers.js';
+import { createMultiMentionResultDelivery, type MultiMentionResultDelivery } from './multi-mention-result-delivery.js';
 
 // ── Singleton orchestrator ───────────────────────────────────────────
 let globalOrchestrator: MultiMentionOrchestrator | undefined;
+const resultDeliveries = new Map<string, MultiMentionResultDelivery>();
 
 export function getMultiMentionOrchestrator(): MultiMentionOrchestrator {
   if (!globalOrchestrator) globalOrchestrator = new MultiMentionOrchestrator();
@@ -78,6 +80,9 @@ export function getMultiMentionOrchestrator(): MultiMentionOrchestrator {
 
 /** For test reset */
 export function resetMultiMentionOrchestrator(): void {
+  for (const timer of activeTimers.values()) clearTimeout(timer);
+  activeTimers.clear();
+  resultDeliveries.clear();
   globalOrchestrator = undefined;
 }
 
@@ -201,8 +206,10 @@ function scheduleTimeout(
   onTimeout?: () => Promise<void>,
 ): void {
   const ms = timeoutMinutes * 60_000;
+  const orch = getMultiMentionOrchestrator();
   const timer = setTimeout(() => {
-    const orch = getMultiMentionOrchestrator();
+    const status = orch.getStatus(requestId);
+    if (status === 'done' || status === 'timeout' || status === 'failed') return;
     log.info({ requestId, timeoutMinutes }, '[F086] Multi-mention timeout fired');
     orch.handleTimeout(requestId);
     activeTimers.delete(requestId);
@@ -238,6 +245,7 @@ function registerMultiMentionCompletionHook(input: {
   const orch = getMultiMentionOrchestrator();
   input.queueProcessor.registerEntryCompleteHook?.(input.entryId, (_entryId, status, responseText) => {
     if (status === 'canceled' || status === 'canceled_by_user') {
+      resultDeliveries.get(input.requestId)?.cancel();
       input.log.info(
         { requestId: input.requestId, catId: input.catId },
         '[F122B B6] multi-mention queue entry canceled, skipping recordResponse',
@@ -252,7 +260,7 @@ function registerMultiMentionCompletionHook(input: {
     );
     if (newStatus === 'done') {
       cancelTimeout(input.requestId);
-      void flushResult(input.deps, input.requestId, input.threadId, input.userId, input.log);
+      void flushResult(input.requestId);
     }
   });
 }
@@ -519,6 +527,7 @@ async function dispatchToTarget(
     // If aborted or governance-blocked, do NOT record response
     // or flush result — the partial/empty text would produce a misleading summary.
     if (controller.signal.aborted || governanceErrorCode) {
+      resultDeliveries.get(requestId)?.cancel();
       log.info(
         { requestId, targetCatId, governanceErrorCode },
         '[F086] Multi-mention dispatch aborted/blocked, skipping recordResponse',
@@ -541,7 +550,7 @@ async function dispatchToTarget(
     // If done (all responded), cancel timeout and flush
     if (newStatus === 'done') {
       cancelTimeout(requestId);
-      await flushResult(deps, requestId, threadId, userId, log);
+      await flushResult(requestId);
     }
   } catch (err) {
     log.error(
@@ -567,11 +576,15 @@ async function dispatchToTarget(
       }
     }
     // Record failure response in orchestrator
-    orch.recordResponse(
+    const terminalStatus = orch.recordResponse(
       requestId,
       targetCatId,
       `[dispatch error: ${err instanceof Error ? err.message : String(err)}]`,
     );
+    if (terminalStatus === 'done') {
+      cancelTimeout(requestId);
+      await flushResult(requestId);
+    }
   } finally {
     // F122 AC-A7: unconditional slot release — covers early return, registerDispatch
     // throw, routeExecution crash, and normal completion. InvocationTracker.complete()
@@ -581,80 +594,9 @@ async function dispatchToTarget(
 }
 
 // ── Result flush ─────────────────────────────────────────────────────
-async function flushResult(
-  deps: MultiMentionRouteDeps,
-  requestId: string,
-  threadId: string,
-  userId: string,
-  log: FastifyBaseLogger,
-): Promise<void> {
-  const orch = getMultiMentionOrchestrator();
-  const result = orch.getResult(requestId);
-  const { messageStore, socketManager } = deps;
-
-  // Build aggregated result message
-  const lines: string[] = [`## Multi-Mention 结果汇总`, '', `**问题**: ${result.request.question}`, ''];
-
-  for (const resp of result.responses) {
-    const entry = catRegistry.tryGet(resp.catId);
-    const catName = entry?.config.displayName ?? resp.catId;
-    if (resp.status === 'received') {
-      lines.push(`### ${catName}`);
-      lines.push(resp.content || '(空回答)');
-      lines.push('');
-    } else {
-      lines.push(`### ${catName} — ${resp.status === 'timeout' ? '超时' : '失败'}`);
-      lines.push('');
-    }
-  }
-
-  const content = lines.join('\n');
-
-  // F098-C2: Include initiator + targets metadata for frontend direction rendering
-  const connectorSource = {
-    connector: 'multi-mention-result' as const,
-    label: 'Multi-Mention 结果',
-    icon: 'users',
-    meta: {
-      initiator: result.request.callbackTo,
-      targets: [...result.request.targets],
-    },
-  };
-
-  // Post aggregated result to thread (with source for persistence)
-  const stored = await messageStore.append({
-    userId,
-    catId: result.request.callbackTo,
-    content,
-    mentions: [],
-    timestamp: Date.now(),
-    threadId,
-    source: connectorSource,
-  });
-
-  socketManager.broadcastToRoom(`thread:${threadId}`, 'connector_message', {
-    threadId,
-    message: {
-      id: stored.id,
-      type: 'connector',
-      content,
-      source: connectorSource,
-      timestamp: stored.timestamp,
-    },
-  });
-
-  log.info(
-    {
-      requestId,
-      threadId,
-      status: result.request.status,
-      responseCount: result.responses.filter((r) => r.status === 'received').length,
-      totalTargets: result.request.targets.length,
-    },
-    '[F086] Multi-mention result flushed',
-  );
+async function flushResult(requestId: string): Promise<void> {
+  await resultDeliveries.get(requestId)?.deliver();
 }
-
 // ── Route registration ───────────────────────────────────────────────
 export function registerMultiMentionRoutes(app: FastifyInstance, deps: MultiMentionRouteDeps): void {
   // POST /api/callbacks/multi-mention
@@ -912,24 +854,40 @@ export function registerMultiMentionRoutes(app: FastifyInstance, deps: MultiMent
       return reply.send({ requestId: mmRequest.id, status: mmRequest.status });
     }
 
-    // Start + schedule timeout
-    orch.start(mmRequest.id);
-    const actionAdmissionService = deps.actionSuccessorAdmissionService;
-    scheduleTimeout(
+    resultDeliveries.set(
       mmRequest.id,
-      mmRequest.timeoutMinutes,
-      request.log,
-      actionFence && actionCarrierDisposition !== 'return' && actionAdmissionService
-        ? () =>
-            actionAdmissionService.markUnavailable({
-              fence: actionFence,
-              holderCatIds: targetCatIds,
-              evidenceRef: `timeout:${actionFence.dispatchId}`,
-              now: Date.now(),
-            })
-        : undefined,
+      createMultiMentionResultDelivery({
+        deps,
+        orchestrator: orch,
+        requestId: mmRequest.id,
+        threadId: record.threadId,
+        userId: record.userId,
+        sourceInvocationId: record.invocationId,
+        sourceParentInvocationId: record.parentInvocationId ?? record.invocationId,
+        sourceCatId: callerCatId,
+        ownerAuthProvenance: record.ownerAuthProvenance,
+        actionScoped: Boolean(actionFence),
+        log: request.log,
+      }),
     );
 
+    // Start + schedule timeout. Timeout is terminal and must return partial evidence too.
+    orch.start(mmRequest.id);
+    const actionAdmissionService = deps.actionSuccessorAdmissionService;
+    scheduleTimeout(mmRequest.id, mmRequest.timeoutMinutes, request.log, async () => {
+      try {
+        if (actionFence && actionCarrierDisposition !== 'return' && actionAdmissionService) {
+          await actionAdmissionService.markUnavailable({
+            fence: actionFence,
+            holderCatIds: targetCatIds,
+            evidenceRef: 'timeout:' + actionFence.dispatchId,
+            now: Date.now(),
+          });
+        }
+      } finally {
+        await flushResult(mmRequest.id);
+      }
+    });
     // Dispatch to all targets in parallel (fire and forget)
     // F122B B6: Use InvocationQueue when available, legacy direct dispatch as fallback
     if (deps.invocationQueue && deps.queueProcessor) {
@@ -1007,6 +965,7 @@ export function registerMultiMentionRoutes(app: FastifyInstance, deps: MultiMent
         return reply.send({
           requestId: query.requestId,
           status: result.request.status,
+          callbackDelivery: resultDeliveries.get(query.requestId)?.status() ?? 'pending',
           responses: result.responses.map((r) => ({
             catId: r.catId,
             status: r.status,

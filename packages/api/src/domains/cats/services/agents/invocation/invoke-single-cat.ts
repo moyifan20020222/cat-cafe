@@ -49,6 +49,7 @@ import {
   STATUS,
   TRIGGER,
 } from '../../../../../infrastructure/telemetry/genai-semconv.js';
+import { fingerprintPrompt } from '../../../../memory/EvalRunStore.js';
 import {
   activeInvocations,
   catInvocationCount,
@@ -844,6 +845,10 @@ export interface InvocationDeps {
   readonly registry: InvocationRegistry;
   readonly sessionManager: SessionManager;
   readonly threadStore: IThreadStore | null;
+  /** F301: per-invocation inline/spill ledger. Optional only for isolated tests/legacy wiring. */
+  readonly contextManifestStore?: import('../../../../memory/ContextManifestStore.js').IContextManifestStore;
+  /** F302: per-invocation run ledger. Optional only for isolated tests/legacy wiring. */
+  readonly evalRunStore?: import('../../../../memory/EvalRunStore.js').IEvalRunStore;
   readonly apiUrl: string;
   /** Durable child-execution lifecycle truth. Optional only for isolated tests/legacy wiring. */
   readonly turnExecutionStore?: ITurnExecutionStore;
@@ -1008,6 +1013,18 @@ export interface InvocationParams {
   readonly executionCausal?: TurnExecutionCausalRefs;
   /** Exact persisted message bodies exposed to this child invocation's prompt. */
   readonly promptMessageIds?: readonly string[];
+  /**
+   * F301: inline/spill ledger produced by the context assembler. Persisted once
+   * this child's invocationId exists. Fail-open — a ledger write must never
+   * block or fail an invocation.
+   */
+  readonly contextManifest?: import('../routing/context-transport.js').ContextManifest;
+  /**
+   * F302 A-2: memory-system calls the router made to build this prompt. They
+   * cost real wall-clock before the provider even starts, so they are recorded
+   * as `phase: 'context'` rows in the same ledger as the agent's own tools.
+   */
+  readonly memoryCalls?: readonly import('../routing/route-helpers.js').ContextMemoryCall[];
   /** Persists per-target body exposure after child identity exists and before provider start. */
   readonly onPromptMessagesExposed?: (input: {
     threadId: string;
@@ -1080,6 +1097,9 @@ export async function* invokeSingleCat(deps: InvocationDeps, params: InvocationP
     ...(deps.workflowSopStore ? { workflowSopStore: deps.workflowSopStore } : {}),
   });
 
+  // F302: wall-clock origin for the run ledger. Captured before `registry.create`
+  // so duration includes admission, not just provider time.
+  const invocationStartedAt = Date.now();
   const { invocationId, callbackToken } = await registry.create(
     userId,
     catId,
@@ -1520,6 +1540,72 @@ export async function* invokeSingleCat(deps: InvocationDeps, params: InvocationP
       });
     }
 
+    // F301: persist the inline/spill ledger against this invocationId. Fail-open
+    // on purpose — a ledger write is observability, not turn semantics.
+    if (params.contextManifest && deps.contextManifestStore) {
+      try {
+        deps.contextManifestStore.put({
+          invocationId,
+          threadId,
+          catId,
+          manifest: params.contextManifest,
+        });
+      } catch (err) {
+        log.warn({ catId, threadId, invocationId, err }, '[F301] context manifest write failed');
+      }
+    }
+
+    // F302 Phase A: open the run ledger row beside the manifest, under the same
+    // fail-open contract. Observability must never decide whether a turn runs.
+    // The row is finalized by QueueProcessor, the only place authoritative usage
+    // and the terminal status are both known.
+    if (deps.evalRunStore) {
+      try {
+        deps.evalRunStore.startRun({
+          runId: invocationId,
+          // The ledger row is per-cat; the terminal write is per-request. They
+          // live in different id spaces, so the parent pointer must be stored
+          // or the close can never find this row.
+          parentInvocationId: params.parentInvocationId ?? null,
+          threadId,
+          catId: catId as string,
+          provider: freshnessCarrierCapability.provider,
+          model: getCatModel(catId as string) || null,
+          startedAt: invocationStartedAt,
+          // Fingerprint only: enough to prove two turns got the same input,
+          // impossible to invert back into prompt text.
+          promptFingerprint: fingerprintPrompt([
+            prompt,
+            params.contextManifest ? JSON.stringify(params.contextManifest) : null,
+          ]),
+          variantId: 'baseline',
+          contextManifestId: params.contextManifest ? invocationId : null,
+          derivedFrom: { invocationRecord: invocationId },
+        });
+        // Context-phase calls were measured before this row existed — write them
+        // now that it does, so the ledger answers "what did building the prompt
+        // cost" alongside "what did running it cost".
+        if (params.memoryCalls && params.memoryCalls.length > 0) {
+          deps.evalRunStore.recordTools(
+            invocationId,
+            params.memoryCalls.map((call, index) => ({
+              index,
+              phase: 'context' as const,
+              name: call.name,
+              ms: call.ms,
+              ok: call.ok,
+              ...(call.resultChars !== undefined && call.resultChars !== null
+                ? { resultChars: call.resultChars }
+                : {}),
+              ...(call.hitCount !== undefined && call.hitCount !== null ? { hits: call.hitCount } : {}),
+            })),
+          );
+        }
+      } catch (err) {
+        log.warn({ catId, threadId, invocationId, err }, '[F302] eval run open failed');
+      }
+    }
+
     if (isCloudOnlyInvocation) {
       const sourceMessageId = params.a2aTriggerMessageId ?? params.executionCausal?.triggerMessageId;
       log.info(
@@ -1761,6 +1847,16 @@ export async function* invokeSingleCat(deps: InvocationDeps, params: InvocationP
         }
         activeSessionRecordForResume = logicalRecord;
         invocationPolicyRecordId = logicalRecord.id;
+        // F302 A-2: the session is only resolved here, long after the run row was
+        // opened, and the transcript cannot be located without it. Second patch,
+        // fail-open: a missing sessionId costs tool backfill, never the turn.
+        if (deps.evalRunStore) {
+          try {
+            deps.evalRunStore.finalizeRun({ runId: invocationId, sessionId: logicalRecord.id });
+          } catch (err) {
+            log.warn({ catId, threadId, invocationId, err }, '[F302] eval run sessionId write failed');
+          }
+        }
         // Persisted health belongs to an earlier invocation. It remains useful
         // ledger telemetry, but cannot satisfy this invocation's same-carrier
         // handoff proof. Only a usage event below may set this flag.

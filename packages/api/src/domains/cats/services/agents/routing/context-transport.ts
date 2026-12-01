@@ -160,6 +160,24 @@ export interface ContextTombstone {
   participants: string[];
   keywords: string[];
   retrievalHints: string[];
+  /**
+   * F301 (Inline & Spill): exact left edge of the spilled range.
+   * Without this the resume entry is a keyword guess; with it the model can
+   * page back to the exact slice that left the window.
+   */
+  fromMessageId?: string;
+  /**
+   * Exact right edge — also the resume cursor handed to get_thread_context.
+   */
+  toMessageId?: string;
+  /** Thread the spilled range lives in; required to make the pointer executable. */
+  threadId?: string;
+  /**
+   * F301: executable resume entry, rendered ahead of the fuzzy hints.
+   * `retrievalHints` stays keyword-based for search; this one lands on the
+   * exact slice, so a spilled range is recoverable without a lucky match.
+   */
+  resumePointer?: string;
 }
 
 // Common English stopwords + short words to skip in keyword extraction
@@ -304,22 +322,47 @@ export function buildTombstone(
     .map(([word]) => word);
 
   const keywordHint = keywords.length > 0 ? keywords.slice(0, 2).join(' ') : threadTitle;
-  const baseHint = threadId
-    ? `search_evidence("${keywordHint}", threadId="${threadId}")`
-    : `search_evidence("${keywordHint}")`;
-  const retrievalHints = [baseHint];
+  const fuzzyHint = threadId
+    ? `cat_cafe_search_evidence("${keywordHint}", threadId="${threadId}")`
+    : `cat_cafe_search_evidence("${keywordHint}")`;
 
-  return { omittedCount: omitted.length, timeRange, participants, keywords, retrievalHints };
+  // F301: precise resume entry — page back to the exact spilled slice instead
+  // of guessing keywords. `before` is capped at 50 by get_thread_context, so
+  // ranges longer than that are recovered by chaining from the oldest hit.
+  const fromMessageId = omitted[0]?.id;
+  const toMessageId = omitted[omitted.length - 1]?.id;
+  const span = Math.min(50, omitted.length);
+  const resumePointer =
+    threadId && toMessageId
+      ? `cat_cafe_get_thread_context(threadId="${threadId}", messageId="${toMessageId}", before=${span}, after=0)` +
+        (omitted.length > span ? ' // range longer than 50: chain from the oldest returned messageId' : '')
+      : undefined;
+
+  return {
+    omittedCount: omitted.length,
+    timeRange,
+    participants,
+    keywords,
+    retrievalHints: [fuzzyHint],
+    ...(fromMessageId ? { fromMessageId } : {}),
+    ...(toMessageId ? { toMessageId } : {}),
+    ...(threadId ? { threadId } : {}),
+    ...(resumePointer ? { resumePointer } : {}),
+  };
 }
 
-/** Format tombstone as compact context string (~40 tokens) */
+/** Format tombstone as compact context string (~40 tokens, +pointer when precise) */
 export function formatTombstone(tombstone: ContextTombstone): string {
   const range = formatPromptTimeRange(tombstone.timeRange.from, tombstone.timeRange.to);
+  const bounds =
+    tombstone.fromMessageId && tombstone.toMessageId
+      ? ` Range: ${tombstone.fromMessageId}..${tombstone.toMessageId}.`
+      : '';
   const parts = [
     `[System: skipped ${tombstone.omittedCount} messages (${range}).`,
     `Participants: ${tombstone.participants.join(', ') || 'user'}.`,
-    `Keywords: ${tombstone.keywords.join(', ') || 'N/A'}.`,
-    `For details: ${tombstone.retrievalHints.join('; ')}]`,
+    `Keywords: ${tombstone.keywords.join(', ') || 'N/A'}.${bounds}`,
+    `Resume: ${[tombstone.resumePointer, ...tombstone.retrievalHints].filter(Boolean).join('; ')}]`,
   ];
   return parts.join(' ');
 }
@@ -438,12 +481,139 @@ export function selectAnchors(
 export function formatAnchors(anchors: ScoredMessage[], truncateLimit: number): string[] {
   if (anchors.length === 0) return [];
   return anchors.map((a, i) => {
-    const content =
-      a.message.content.length > truncateLimit ? `${a.message.content.slice(0, truncateLimit)}...` : a.message.content;
+    const full = a.message.content;
+    const truncated = full.length > truncateLimit;
+    const content = truncated ? `${full.slice(0, truncateLimit)}...` : full;
     const speaker = a.message.source?.label || getSenderName(a.message.catId);
     const label = a.isPrimacy ? 'Thread opener' : `Anchor ${i + 1}/${anchors.length}`;
-    return `[${label} @${speaker}: ${a.message.id}] ${content}`;
+    // F301: a truncated anchor keeps an exact resume entry, so the full body is
+    // one tool call away instead of a fuzzy re-read of the whole spilled range.
+    const resume = truncated ? ` -> cat_cafe_get_message(messageId="${a.message.id}", mode="full")` : '';
+    return `[${label} @${speaker}: ${a.message.id}] ${content}${resume}`;
   });
+}
+
+// --- F301 Phase 2: Context Manifest (per-invocation inline/spill ledger) ---
+
+/**
+ * F301: one spilled slice plus the call that recovers it.
+ *
+ * The manifest is a *record*, not a prompt section: it is written to SQLite
+ * against the invocationId and never enters the model window. A later reader
+ * (or an eval) can ask "what did invocation X inline, and what did it skip?"
+ * without re-deriving it from the transcript.
+ */
+export interface ContextManifestSpill {
+  kind: 'message_range';
+  fromMessageId: string;
+  toMessageId: string;
+  count: number;
+  /** True when a single get_thread_context call cannot return the whole range. */
+  requiresChaining: boolean;
+  /** Executable resume call — arguments, not prose. */
+  expand: { tool: 'cat_cafe_get_thread_context'; args: Record<string, string | number> };
+  /**
+   * Why this range is not in the window.
+   * - `omitted`: the smart-window cut it (tombstone territory).
+   * - `burst_trim`: budget pressure shrank the burst tail; older burst heads
+   *   fall out here and the tombstone never mentions them (F301 telemetry).
+   */
+  reason?: 'omitted' | 'burst_trim';
+  /**
+   * True only when the prompt actually carried a resume pointer for this range.
+   * A tombstone dropped by budget pressure leaves `pointerShown: false` — such
+   * spills must NOT count toward adoption, or the rate reads as "the model
+   * ignored a pointer it never saw".
+   */
+  pointerShown: boolean;
+}
+
+export interface ContextManifest {
+  v: 1;
+  threadId: string;
+  inline: {
+    burst: { count: number; fromMessageId?: string; toMessageId?: string };
+    anchors: Array<{ messageId: string; reason: 'thread_opener' | 'scored'; chars: number }>;
+    pointers: Array<{ kind: 'doc' | 'thread'; id: string }>;
+  };
+  spill: ContextManifestSpill[];
+}
+
+export interface ContextManifestInput {
+  threadId: string;
+  burst: readonly StoredMessage[];
+  omitted: readonly StoredMessage[];
+  anchors: readonly ScoredMessage[];
+  /** Content-free coordinates of recalled evidence (never candidate bodies). */
+  pointers?: ReadonlyArray<{ kind: 'doc' | 'thread'; id: string }> | undefined;
+  maxPointers?: number | undefined;
+  /**
+   * Burst messages dropped by budget trimming (oldest-first prefix of `burst`).
+   * They are neither inline nor in `omitted`, so without this the ledger would
+   * silently lose them — the exact blind spot the manifest exists to expose.
+   */
+  droppedBurst?: readonly StoredMessage[] | undefined;
+  /** Whether the prompt actually showed the tombstone's resume pointer. */
+  pointerShown?: boolean | undefined;
+}
+
+/**
+ * F301: derive the ledger from what the assembler already computed.
+ * Pure — no IO, no tokenizer. Cost is derivable from `count` + `chars`, so the
+ * manifest stores addresses and boundaries only.
+ */
+export function buildContextManifest(input: ContextManifestInput): ContextManifest {
+  const { burst, omitted, anchors, threadId } = input;
+  const pointerShown = input.pointerShown !== false;
+
+  const toSpill = (
+    messages: readonly StoredMessage[],
+    reason: 'omitted' | 'burst_trim',
+    rangePointerShown: boolean,
+  ): ContextManifestSpill | null => {
+    if (messages.length === 0) return null;
+    const fromMessageId = messages[0].id;
+    const toMessageId = messages[messages.length - 1].id;
+    const before = Math.min(50, messages.length);
+    return {
+      kind: 'message_range',
+      fromMessageId,
+      toMessageId,
+      count: messages.length,
+      requiresChaining: messages.length > before,
+      expand: {
+        tool: 'cat_cafe_get_thread_context',
+        args: { threadId, messageId: toMessageId, before, after: 0 },
+      },
+      reason,
+      pointerShown: rangePointerShown,
+    };
+  };
+
+  const spill = [
+    toSpill(omitted, 'omitted', pointerShown),
+    // No tombstone line ever describes a trimmed burst head, so this range is
+    // recorded with pointerShown:false — factual, but excluded from adoption.
+    toSpill(input.droppedBurst ?? [], 'burst_trim', false),
+  ].filter((entry): entry is ContextManifestSpill => entry !== null);
+
+  return {
+    v: 1,
+    threadId,
+    inline: {
+      burst: {
+        count: burst.length,
+        ...(burst.length > 0 ? { fromMessageId: burst[0].id, toMessageId: burst[burst.length - 1].id } : {}),
+      },
+      anchors: anchors.map((anchor) => ({
+        messageId: anchor.message.id,
+        reason: anchor.isPrimacy ? ('thread_opener' as const) : ('scored' as const),
+        chars: anchor.message.content.length,
+      })),
+      pointers: (input.pointers ?? []).slice(0, input.maxPointers ?? 5),
+    },
+    spill,
+  };
 }
 
 // --- Evidence Recall ---
@@ -474,6 +644,17 @@ export interface RecallEvidenceResult {
    * can inject heuristic candidate bodies into a model-facing prompt.
    */
   candidates: RecalledEvidenceCandidate[];
+  /**
+   * F302 A-2: how long the store actually took. Measured inside the try, so a
+   * timeout records the timeout budget rather than `0` — the tail latency is
+   * the thing worth watching here, and `0` would erase it.
+   */
+  durationMs?: number;
+  /**
+   * `false` when the recall threw or timed out. `undefined` means not attempted
+   * (no store configured, or the query was empty) — never recorded as a failure.
+   */
+  ok?: boolean;
 }
 
 /**
@@ -545,6 +726,7 @@ export async function recallEvidenceWithProvenance(
   config: HierarchicalContextConfig,
 ): Promise<RecallEvidenceResult> {
   if (!evidenceStore) return { query: '', candidates: [] };
+  const startedAt = performance.now();
 
   try {
     // Build composite query from thread title + current message + recent non-system msgs.
@@ -578,9 +760,16 @@ export async function recallEvidenceWithProvenance(
         ...(hit.sourcePath ? { sourcePath: hit.sourcePath } : {}),
         ...(hit.kind ? { docKind: hit.kind } : {}),
       })),
+      durationMs: Math.max(0, Math.round(performance.now() - startedAt)),
+      ok: true,
     };
   } catch {
     // Fail-open: timeout or any error → return empty
-    return { query: '', candidates: [] };
+    return {
+      query: '',
+      candidates: [],
+      durationMs: Math.max(0, Math.round(performance.now() - startedAt)),
+      ok: false,
+    };
   }
 }

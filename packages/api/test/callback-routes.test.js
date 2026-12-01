@@ -6,6 +6,7 @@
  */
 
 import assert from 'node:assert/strict';
+import { isAbsolute } from 'node:path';
 import { beforeEach, describe, test } from 'node:test';
 import Fastify from 'fastify';
 import { makeQueuedMessageCustody } from './helpers/queued-message-custody.js';
@@ -1884,8 +1885,9 @@ describe('Callback Routes', () => {
       body.messages[0].imagePaths[0].endsWith('1234567890-abc.png'),
       `imagePath should end with filename, got ${body.messages[0].imagePaths[0]}`,
     );
+    // `startsWith('/')` is POSIX-only — Windows drive-absolute paths start with "D:\".
     assert.ok(
-      body.messages[0].imagePaths[0].startsWith('/'),
+      isAbsolute(body.messages[0].imagePaths[0]),
       `imagePath should be absolute, got ${body.messages[0].imagePaths[0]}`,
     );
     // Message without contentBlocks should not have the field

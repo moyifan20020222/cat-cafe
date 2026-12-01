@@ -22,6 +22,8 @@ triggers:
 
 ## 何时触发
 
+先选择最轻的执行层级：当前工具能完成的一次检索/读取/摘要 → 直接做；短时独立检索且有上下文隔离收益 → CLI 子代理；需要另一只猫的专长或独立评审 → 同 thread 协作；确有独立生命周期、持续追踪或工作区归属 → 才进入本 skill。“探索/研究/看看相关文章”不是新建 thread 的触发指令。
+
 ```
 发现跨 scope 的问题/信息？
   → 先 list_threads keyword=<关键词> 查有没有已有 thread
@@ -30,7 +32,8 @@ triggers:
 
 任务可以拆成多个独立子任务？
   → 子任务之间有代码依赖？ → 串行（先完成依赖项）
-  → 子任务独立？ → 本 skill：开 thread 并行推进
+  → 子任务独立且需要独立追踪/生命周期？ → 本 skill：提议 thread
+  → 仅短时辅助检索/分析？ → 当前工具或 CLI 子代理，不升级为新 thread
 只有一个任务？ → 不需要本 skill，直接做
 ```
 
@@ -230,7 +233,7 @@ Worktree = 隔离（不冲突）
 
 | 错误 | 后果 | 修法 |
 |------|------|------|
-| 在主 thread 里直接改代码 | 子 thread 看不到过程，审计困难 | 代码改动必须在子 thread + worktree |
+| 已委派给子 thread 的代码任务又在主 thread 重复实现 | 归属冲突、重复改动 | 让已分配的 owner 实现；是否需要新 thread 与 worktree 隔离分别判断 |
 | 子 thread 完成不回报主 thread | team lead 要自己查 | final-only：任务闭环（PR 合入）后 cross-post 最终总结回主 thread；state-transitions：阶段完成时回报；none 自闭环不适用 |
 | 多 thread 在同一 worktree 改代码 | 文件冲突 | 每个 thread 用独立 worktree |
 | 只拉同家族猫 | 缺少多元视角 | 按任务性质跨家族选猫 |

@@ -19,6 +19,18 @@
 
 set -euo pipefail
 
+# Windows/MSYS: `ln -s` can exit 0 while creating an EMPTY DIRECTORY instead of
+# a link, so every skill becomes a shell and the sync still reports success.
+# A real symlink needs admin / Developer Mode there; directory junctions do not.
+# Fail loudly instead of writing mounts that look fine and resolve to nothing.
+case "${OSTYPE:-$(uname -s 2>/dev/null || echo unknown)}" in
+  msys*|cygwin*|mingw*)
+    printf "ERROR: Windows detected - ln -s creates empty directories here, not links.\n" >&2
+    printf "Use: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/sync-skills-windows.ps1\n" >&2
+    exit 2
+    ;;
+esac
+
 WORKTREE_LIST="$(git worktree list --porcelain)"
 MAIN_REPO=""
 while IFS= read -r line; do

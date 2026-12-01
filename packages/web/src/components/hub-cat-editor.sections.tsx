@@ -2,6 +2,7 @@
 
 import { useMemo, useRef } from 'react';
 import type { CatData } from '@/hooks/useCatData';
+import type { CodexModelCatalog } from '@/hooks/useCodexModelCatalog';
 import { AvatarImageWithFallback } from './AvatarImageWithFallback';
 import type { ProfileItem } from './hub-accounts.types';
 import {
@@ -376,6 +377,7 @@ export function AccountSection({
   form,
   hasError,
   modelOptions,
+  codexModelCatalog,
   availableProfiles,
   loadingProfiles,
   effectiveCodexCarrier,
@@ -385,6 +387,7 @@ export function AccountSection({
   form: HubCatEditorFormState;
   hasError?: boolean;
   modelOptions: string[];
+  codexModelCatalog?: CodexModelCatalog | null;
   availableProfiles: ProfileItem[];
   loadingProfiles: boolean;
   /** F254 D2: server-resolved effective carrier for the edited cat (null for new cats). */
@@ -397,10 +400,23 @@ export function AccountSection({
   const selectedProfile = availableProfiles.find((p) => p.id === form.accountRef);
   const callHint = buildCallHint(form.clientId, selectedProfile, form.defaultModel, form.provider);
   const selectedModel = form.defaultModel.trim();
-  const modelNotListed = selectedModel.length > 0 && modelOptions.length > 0 && !modelOptions.includes(selectedModel);
+  const configuredProfileModels = selectedProfile?.models ?? [];
+  const modelNotListed =
+    selectedModel.length > 0 && configuredProfileModels.length > 0 && !configuredProfileModels.includes(selectedModel);
+  const modelNotInCodexCatalog =
+    form.clientId === 'openai' &&
+    selectedProfile?.authType === 'oauth' &&
+    !form.acpEnabled &&
+    selectedModel.length > 0 &&
+    codexModelCatalog?.source === 'codex-cli' &&
+    !codexModelCatalog.models.some((model) => model.slug === selectedModel);
+  const showModelNotListed = modelNotListed || modelNotInCodexCatalog;
   const modelSuggestions = useMemo(
-    () => (modelNotListed ? [selectedModel, ...modelOptions] : modelOptions),
-    [modelNotListed, modelOptions, selectedModel],
+    () =>
+      selectedModel.length > 0 && !modelOptions.includes(selectedModel)
+        ? [selectedModel, ...modelOptions]
+        : modelOptions,
+    [modelOptions, selectedModel],
   );
   const providerSuggestions = useMemo(
     () => buildProviderSuggestions(selectedProfile?.models ?? []),
@@ -543,10 +559,24 @@ export function AccountSection({
                   : '模型标识符，如 claude-sonnet-4-5'
               }
             />
-            {modelNotListed ? (
+            {form.clientId === 'openai' &&
+            selectedProfile?.authType === 'oauth' &&
+            !form.acpEnabled &&
+            codexModelCatalog ? (
+              <p className="-mt-1 text-micro leading-4 text-cafe-muted" data-testid="codex-model-catalog-status">
+                {codexModelCatalog.freshness === 'fresh'
+                  ? `来自本机 Codex CLI ${codexModelCatalog.cliVersion ?? ''} 的模型目录（${codexModelCatalog.models.length} 个）`
+                  : codexModelCatalog.freshness === 'stale'
+                    ? `暂时无法刷新 Codex CLI 模型目录，显示上次读取的 ${codexModelCatalog.models.length} 个型号。`
+                    : `无法读取本机 Codex CLI 模型目录，当前显示模板兜底型号。`}
+              </p>
+            ) : null}
+            {showModelNotListed ? (
               <div className="rounded-[10px] bg-[var(--console-field-bg,var(--console-card-bg))] px-3 py-2">
                 <p className="text-xs leading-4 text-conn-amber-text">
-                  当前模型不在此认证信息的模型列表中；未修改 Model 时保存会保留原值，修改后会保存你输入的自定义值。
+                  {modelNotInCodexCatalog
+                    ? '当前模型不在本机 Codex CLI 的模型目录中；更新 CLI 后列表会自动同步。未修改时保存会保留原值，修改后会保存你输入的自定义值，CLI 可能继续使用兼容 metadata。'
+                    : '当前模型不在此认证信息的模型列表中；未修改 Model 时保存会保留原值，修改后会保存你输入的自定义值。'}
                 </p>
               </div>
             ) : null}

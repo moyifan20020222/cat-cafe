@@ -92,6 +92,19 @@ function jsonResponse(body: unknown, status = 200): Response {
   });
 }
 
+function codexModelCatalogResponse(): Response {
+  return jsonResponse({
+    provider: 'codex',
+    source: 'codex-cli',
+    freshness: 'fresh',
+    cliVersion: '0.147.0',
+    models: [
+      { slug: 'gpt-5.3-codex-spark', displayName: 'GPT-5.3-Codex-Spark', supportedReasoningLevels: [] },
+      { slug: 'gpt-5.4', displayName: 'GPT-5.4', supportedReasoningLevels: [] },
+    ],
+  });
+}
+
 function profileItem(
   input: Omit<ProfileItem, 'kind' | 'builtin'> & Partial<Pick<ProfileItem, 'kind' | 'builtin'>>,
 ): ProfileItem {
@@ -2421,6 +2434,7 @@ describe('HubCatEditor', () => {
     } as CatData;
 
     mockApiFetch.mockImplementation((path: string, init?: RequestInit) => {
+      if (path === '/api/codex-model-catalog') return Promise.resolve(codexModelCatalogResponse());
       if (path === '/api/accounts') {
         return Promise.resolve(
           jsonResponse({
@@ -2506,6 +2520,7 @@ describe('HubCatEditor', () => {
     } as CatData;
 
     mockApiFetch.mockImplementation((path: string, init?: RequestInit) => {
+      if (path === '/api/codex-model-catalog') return Promise.resolve(codexModelCatalogResponse());
       if (path === '/api/accounts') {
         return Promise.resolve(
           jsonResponse({
@@ -3100,6 +3115,7 @@ describe('HubCatEditor', () => {
     } as CatData;
 
     mockApiFetch.mockImplementation((path: string, init?: RequestInit) => {
+      if (path === '/api/codex-model-catalog') return Promise.resolve(codexModelCatalogResponse());
       if (path === '/api/accounts') {
         return Promise.resolve(
           jsonResponse({

@@ -34,6 +34,12 @@ import type { RetryAuthorityCommit } from '../../../../ball-custody/WaitContinua
 import type { RetryAuthorityFailureReason } from '../../../../ball-custody/WaitContinuationRetryPreflight.js';
 import { waitContinuationCarriersMatch } from '../../../../ball-custody/wait-continuation-carrier.js';
 import type { MemoryCueOpportunitySeed } from '../../../../memory/cue/MemoryCueInvocationPromptService.js';
+import { backfillEvalRunTools, closeEvalRuns } from './eval-run-observer.js';
+
+// Re-exported because the terminal path fires it fire-and-forget; tests and
+// callers that need to drive it deterministically import it from here.
+export { backfillEvalRunTools };
+
 import { readTrustedConnectorMemoryCueSeeds } from '../../../../memory/cue/MemoryCueTrustedConnector.js';
 import { bindAsrPersonMemoryReentryFromSchedulerMessage } from '../../../../memory/people/AsrPersonMemoryReentryCarrier.js';
 import { bindAsrPersonMemoryScenesFromQueueMessage } from '../../../../signal-intake/AsrPersonMemoryQueueCarrier.js';
@@ -500,6 +506,14 @@ export interface QueueProcessorDeps {
   queue: InvocationQueue;
   invocationTracker: TrackerLike;
   invocationRecordStore: InvocationRecordStoreLike;
+  /** F302: per-invocation run ledger. Optional only for isolated tests/legacy wiring. */
+  evalRunStore?: import('../../../../memory/EvalRunStore.js').IEvalRunStore;
+  /**
+   * F302 A-2: reads the sealed transcript to recover what each run's tools did.
+   * Optional for the same reason as the store — a missing reader costs the tool
+   * layer, never the turn.
+   */
+  transcriptReader?: import('../../session/TranscriptReader.js').TranscriptReader;
   router: RouterLike;
   socketManager: SocketManagerLike;
   messageStore: IMessageStore;
@@ -5414,6 +5428,8 @@ export class QueueProcessor {
         },
         writer: 'queue processor',
       });
+      // F302: close the run row now that status and usage are both authoritative.
+      closeEvalRuns(this.deps, invocationId, { status: 'succeeded', usageByCat: collectedUsage });
       this.routeChainTracker.succeed(invocationId);
 
       finalStatus = 'succeeded';
@@ -5439,6 +5455,15 @@ export class QueueProcessor {
       finalStatus = 'failed';
       if (invocationId) this.routeChainTracker.fail(invocationId);
       log.error({ threadId, entryId: entry.id, err }, '[QueueProcessor] executeEntry failed');
+      // F302: a failed run still gets a row — "what went wrong" is exactly what
+      // the ledger exists for. Only the coarse reason is stored; the message
+      // body stays in the logs. Usage is omitted here on purpose: `collectedUsage`
+      // is scoped to the try block, and a partially collected map would report a
+      // cost the run never actually had. A-2 recomputes it from the transcript.
+      closeEvalRuns(this.deps, invocationId, {
+        status: 'failed',
+        terminalReason: 'execution_error',
+      });
       // F148 fix: ack cursors for cats that completed before the exception
       if (cursorBoundaries.size > 0) {
         try {

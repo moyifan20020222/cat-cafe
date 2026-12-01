@@ -153,7 +153,12 @@ import { getDefaultUploadDir } from '../utils/upload-paths.js';
 import { recordAnchorDrillEvent, recordAnchorPreviewEvent } from './anchor-event-log.js';
 import { recordAnchorFullDrill, recordAnchorReturned } from './anchor-telemetry.js';
 import { enqueueA2ATargets, triggerA2AInvocation } from './callback-a2a-trigger.js';
-import { anchorPendingMention, anchorThreadMessage, truncateHead } from './callback-anchor-helpers.js';
+import {
+  anchorPendingMention,
+  anchorThreadMessage,
+  messageRecallNavigation,
+  truncateHead,
+} from './callback-anchor-helpers.js';
 import {
   extractCallbackCredentials,
   registerCallbackAuthHook,
@@ -184,7 +189,6 @@ import { registerCallbackProposePersonMemoryRoutes } from './callback-propose-pe
 import { registerCallbackProposeProfileUpdateRoutes } from './callback-propose-profile-update-routes.js';
 import { registerCallbackProposeSessionHandoffRoutes } from './callback-propose-session-handoff-routes.js';
 import { registerCallbackProposeThreadRoutes } from './callback-propose-thread-routes.js';
-import { registerCallbackSpawnTempAgentRoutes } from './callback-spawn-temp-agent-routes.js';
 import { registerCallbackQuestRoutes } from './callback-quest-routes.js';
 import { registerCallbackReadProfileRoutes } from './callback-read-profile-routes.js';
 import { registerCallbackRecordProactiveMemoryAbstentionRoutes } from './callback-record-proactive-memory-abstention-routes.js';
@@ -197,6 +201,7 @@ import {
   resolvePrincipalThread,
   resolveScopedThreadId,
 } from './callback-scope-helpers.js';
+import { registerCallbackSpawnTempAgentRoutes } from './callback-spawn-temp-agent-routes.js';
 import { registerCallbackTaskRoutes } from './callback-task-routes.js';
 import { registerCallbackThreadCatsRoutes } from './callback-thread-cats-routes.js';
 import { registerCallbackWeComActionRoutes } from './callback-wecom-action-routes.js';
@@ -681,6 +686,8 @@ export interface CallbackRoutesOptions {
   backlogStore?: IBacklogStore;
   /** For thinking mode filtering in thread-context + thread-cats discovery */
   threadStore?: IThreadStore;
+  /** F301: spill-pointer adoption ledger (optional — route works without it). */
+  contextManifestStore?: import('../domains/memory/ContextManifestStore.js').IContextManifestStore;
   /** F211 Phase B: external IDE-direct runtime session registration. */
   sessionChainStore?: import('../domains/cats/services/stores/ports/SessionChainStore.js').ISessionChainStore;
   runtimeSessionStore?: IRuntimeSessionStore;
@@ -720,7 +727,9 @@ export interface CallbackRoutesOptions {
     catId: import('@cat-cafe/shared').CatId;
     threadId: string;
     userId: string;
-  }) => import('../domains/cats/services/types.js').AgentService | Promise<import('../domains/cats/services/types.js').AgentService>;
+  }) =>
+    | import('../domains/cats/services/types.js').AgentService
+    | Promise<import('../domains/cats/services/types.js').AgentService>;
   /** Optional working-directory resolver for temporary sub-agents. */
   resolveSubAgentWorkingDirectory?: (input: { threadId: string; userId: string }) => string | undefined;
   /** For post_message @mention → invocation triggering */
@@ -3272,6 +3281,27 @@ export const callbacksRoutes: FastifyPluginAsync<CallbackRoutesOptions> = async 
     // F148 Phase B (AC-B2): tokenize keyword for relevance scoring
     const keywordTerms = keyword ? tokenizeKeyword(keyword) : [];
 
+    // F301 telemetry: a windowed read (messageId present) is the only call shape
+    // that can follow a spill pointer. Record it against the caller's
+    // invocationId so ContextManifestStore can compute adoption later. Fail-open:
+    // this is a ledger write, never a read-path dependency.
+    const spillHitInvocationId = principal.kind === 'invocation' ? principal.invocationId : null;
+    const recordSpillHit = (outcome: 'ok' | 'not_found'): void => {
+      if (!spillHitInvocationId || !opts.contextManifestStore || !messageId) return;
+      try {
+        opts.contextManifestStore.recordSpillHit({
+          invocationId: spillHitInvocationId,
+          threadId: effectiveThreadId,
+          messageId,
+          before: beforeWindow,
+          after: afterWindow,
+          outcome,
+        });
+      } catch (err) {
+        app.log.warn({ err, invocationId: spillHitInvocationId }, '[F301] spill hit record failed');
+      }
+    };
+
     const requestedLimit = limit ?? 20;
     let needsPlayFilter = false;
     if (effectiveThreadId && threadStore) {
@@ -3334,6 +3364,7 @@ export const callbacksRoutes: FastifyPluginAsync<CallbackRoutesOptions> = async 
     if (messageId) {
       const target = await messageStore.getById(messageId);
       if (!target || target.threadId !== effectiveThreadId || !canIncludeContextItem(target)) {
+        recordSpillHit('not_found');
         reply.status(404);
         return { error: 'Message not found in thread context' };
       }
@@ -3364,6 +3395,7 @@ export const callbacksRoutes: FastifyPluginAsync<CallbackRoutesOptions> = async 
       filtered = [...beforeMessages, target, ...afterMessages]
         .filter(canIncludeContextItem)
         .sort((a, b) => a.timestamp - b.timestamp || a.id.localeCompare(b.id));
+      recordSpillHit('ok');
     } else if (keywordTerms.length > 0) {
       let cursorTimestamp = Number.MAX_SAFE_INTEGER;
       let cursorId: string | undefined;
@@ -3583,6 +3615,11 @@ export const callbacksRoutes: FastifyPluginAsync<CallbackRoutesOptions> = async 
               content: item.content,
               contentLength: item.content.length,
               truncated: false,
+              navigation: messageRecallNavigation(
+                item,
+                effectiveThreadId,
+                principal.kind === 'agent_key' ? principal.catId : undefined,
+              ),
               ...queuedProjection,
               ...(imagePaths.length > 0 ? { imagePaths } : {}),
               ...(imageUrls.length > 0 ? { imageUrls } : {}),
@@ -3999,6 +4036,11 @@ export const callbacksRoutes: FastifyPluginAsync<CallbackRoutesOptions> = async 
         speaker: getSenderName(m.catId),
         timestamp: m.timestamp,
         threadId: m.threadId,
+        navigation: messageRecallNavigation(
+          m,
+          m.threadId,
+          principal.kind === 'agent_key' ? principal.catId : undefined,
+        ),
       };
     };
 

@@ -35,6 +35,23 @@ function directConnectorAutostartFailClosed(env) {
 // First positional arg is the mode (start | start:direct | dev:direct | status)
 const [mode, ...rest] = process.argv.slice(2);
 
+// 每日情报收集（daily-brief）：启动即幂等跑一次。
+// 用 detached + unref 的独立进程，绝不阻塞、绝不因失败影响主启动流程。
+if (mode === 'start' || mode === 'start:direct' || mode === 'dev:direct') {
+  try {
+    const dailyBrief = resolve(__dirname, 'daily-brief.mjs');
+    const bg = spawn(process.execPath, [dailyBrief], {
+      cwd: projectRoot,
+      detached: true,
+      stdio: 'ignore',
+      env: { ...process.env, DAILY_BRIEF_QUIET: '1' },
+    });
+    bg.unref();
+  } catch {
+    // 情报收集失败或被环境禁用时，静默跳过，绝不阻塞主启动
+  }
+}
+
 if (mode === 'status') {
   if (IS_WINDOWS) {
     runWindowsStatus({ projectRoot });

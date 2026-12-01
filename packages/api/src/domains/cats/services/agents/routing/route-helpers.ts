@@ -39,6 +39,7 @@ import { extractRecentArtifacts, mergeLedger } from './artifact-tracking.js';
 import { appendContextAttachmentsToPrompt } from './context-attachment-prompt.js';
 import type { CoverageMap, ScoredMessage } from './context-transport.js';
 import {
+  buildContextManifest,
   buildCoverageMap,
   buildTombstone,
   detectRecentBurst,
@@ -543,6 +544,11 @@ export interface IncrementalContextResult {
   degradation?: string;
   /** Phase E: Coverage map for context briefing surface (only present when smart window triggered) */
   coverageMap?: CoverageMap;
+  /**
+   * F301: per-invocation inline/spill ledger. Recorded against the invocationId,
+   * never rendered into the prompt (the prompt keeps one compact pointer line).
+   */
+  contextManifest?: import('./context-transport.js').ContextManifest;
   /** Phase E: Briefing context data for AC-E4 expanded view */
   briefingContext?: {
     threadMemorySummary?: string;
@@ -556,6 +562,30 @@ export interface IncrementalContextResult {
   navigationHeader?: string;
   /** F263: only cold-context evidence lines that survived final token trimming. */
   pushRecallPresentations?: import('../../../../memory/f200-types.js').PushRecallPresentation[];
+  /**
+   * F302 A-2: what the *router* called to build this prompt, measured at the
+   * call site. These are not agent tool calls — the model never sees them — but
+   * they cost wall-clock and shape the window, so they belong in the same run
+   * ledger as the tool calls, tagged `phase: 'context'`.
+   */
+  memoryCalls?: ContextMemoryCall[];
+}
+
+/**
+ * One memory-system call made while assembling the prompt. Deliberately shaped
+ * like a tool call (`name`/`ms`/`ok`) so both phases land in one table.
+ */
+export interface ContextMemoryCall {
+  /** Stable, greppable name: `memory.thread_summary`, `memory.evidence_recall`. */
+  name: string;
+  ms: number;
+  ok: boolean;
+  /** Bytes the store returned, before prompt trimming. `null` when unknown. */
+  resultChars?: number | null;
+  /** How many usable items came back (sessions, candidates). */
+  hitCount?: number | null;
+  /** Coarse failure class — never the error message body. */
+  errorKind?: string | null;
 }
 
 /**
@@ -1648,6 +1678,10 @@ async function assembleSmartWindowContext(
   sameRouteBoundaryCap: SameRouteBoundaryCap,
 ): Promise<IncrementalContextResult> {
   const truncateLimit = PROMPT_MESSAGE_SAFETY_CHAR_LIMIT;
+  // F302 A-2: every store call made while assembling this window is measured
+  // here and later written to the run ledger as `phase: 'context'`. Declared
+  // first so early returns still carry whatever ran before them.
+  const memoryCalls: ContextMemoryCall[] = [];
 
   // 1. Burst detection
   const { burst, omitted } = detectRecentBurst(relevant, hcConfig);
@@ -1670,11 +1704,23 @@ async function assembleSmartWindowContext(
   const threadStore = deps.invocationDeps.threadStore;
   let threadTitle = '';
   if (threadStore) {
+    const titleStartedAt = performance.now();
+    let titleOk = true;
     try {
       threadTitle = (await Promise.resolve(threadStore.get(threadId)))?.title ?? '';
     } catch {
       // fail-open: threadTitle stays empty, tombstone/evidence degrade gracefully
+      titleOk = false;
     }
+    memoryCalls.push({
+      name: 'memory.thread_lookup',
+      ms: Math.max(0, Math.round(performance.now() - titleStartedAt)),
+      ok: titleOk,
+      resultChars: threadTitle.length,
+      // Neither the tombstone nor the recall query can be built without a
+      // title, so a miss here degrades two downstream stages.
+      ...(titleOk ? {} : { errorKind: 'read_failed' }),
+    });
   }
 
   // 3. Sanitize omitted content once (before tombstone keyword extraction + anchor formatting)
@@ -1728,6 +1774,7 @@ async function assembleSmartWindowContext(
     decisionRefs?: import('../../stores/ports/ThreadStore.js').ThreadMemorySourceRef[];
   } | null = null;
   if (threadStore) {
+    const threadMemoryStartedAt = performance.now();
     try {
       const mem = await Promise.resolve(threadStore.getThreadMemory(threadId));
       if (mem) {
@@ -1760,8 +1807,23 @@ async function assembleSmartWindowContext(
           // model-facing projection — it has no lifecycle state and no invalidator.
         };
       }
-    } catch {
+      memoryCalls.push({
+        name: 'memory.thread_summary',
+        ms: Math.max(0, Math.round(performance.now() - threadMemoryStartedAt)),
+        ok: true,
+        // Size of the *stored* summary, before the token trim below — otherwise
+        // a small number would hide how much text we fetched and discarded.
+        resultChars: mem?.summary ? mem.summary.length : 0,
+        hitCount: mem ? mem.sessionsIncorporated : 0,
+      });
+    } catch (err) {
       // fail-open: threadMemory stays empty
+      memoryCalls.push({
+        name: 'memory.thread_summary',
+        ms: Math.max(0, Math.round(performance.now() - threadMemoryStartedAt)),
+        ok: false,
+        errorKind: err instanceof Error ? err.name : 'unknown',
+      });
     }
   }
 
@@ -1778,6 +1840,17 @@ async function assembleSmartWindowContext(
   // F296 AC-A1: recall is presented as a content-free pointer, never as
   // candidate titles/snippets. The candidates themselves stay in the F263 trace.
   const recallCandidates = recalledEvidence.candidates;
+  // Only record a call that was attempted. `ok === undefined` means the store
+  // was absent or the query was empty — no call happened, so there is nothing
+  // to time and nothing to blame.
+  if (recalledEvidence.ok !== undefined) {
+    memoryCalls.push({
+      name: 'memory.evidence_recall',
+      ms: recalledEvidence.durationMs ?? 0,
+      ok: recalledEvidence.ok,
+      hitCount: recallCandidates.length,
+    });
+  }
   const recallPointerText =
     recallCandidates.length > 0
       ? formatRecallPointer({ label: 'Related evidence', candidateCount: recallCandidates.length })
@@ -1803,7 +1876,10 @@ async function assembleSmartWindowContext(
     searchSuggestions: tombstone?.retrievalHints ?? [],
     semanticSearchTerms: tombstone?.keywords.length ? [tombstone.keywords.slice(0, 2).join(' ')] : [],
   });
-  const coverageMapText = `[Context Coverage Map]\n${JSON.stringify(coverageMap)}`;
+  // F301 Step 3: the coverage map is a *structural* return value (eval, eval-card,
+  // manifest), never a prompt section. Serializing it here duplicated what the
+  // tombstone already says in prose — omitted count, time range, participants —
+  // and paid for it with a JSON blob (anchor ids included) the model cannot act on.
   const threadMemoryText = threadMemorySummary
     ? `[Thread Memory: ${threadMemoryMeta?.sessionsIncorporated ?? 0} sessions]\n${threadMemorySummary}`
     : '';
@@ -1869,11 +1945,24 @@ async function assembleSmartWindowContext(
       includesCurrentUserMessage: false,
       currentMessageFilteredOut,
       degradation: `⚠️ 增量上下文预算耗尽: 系统提示已占满 prompt 预算`,
+      // F301: the worst case is also the one most worth auditing — nothing was
+      // inlined, so every message is a spill with no pointer to follow.
+      contextManifest: buildContextManifest({
+        threadId,
+        burst: [],
+        omitted,
+        anchors: [],
+        droppedBurst: scrubbedBurst,
+        pointerShown: false,
+        pointers: [],
+      }),
+      memoryCalls,
     };
   }
 
   // Token trim with graduated degradation:
-  // recall pointer → coverageMap+threadMemory → anchors → tombstone → burst
+  // recall pointer → threadMemory → anchors → tombstone → burst
+  // (F301 Step 3 removed the serialized coverage map from this ladder.)
   let finalBurstLines = burstLines;
   let finalBurstMsgs = scrubbedBurst;
   let finalRecallPointerText = recallPointerText;
@@ -1882,14 +1971,12 @@ async function assembleSmartWindowContext(
   const finalAnchors = [...promptAnchors];
   const anchorScores = anchors.map((a) => a.score);
   let finalTombstoneText = tombstoneText;
-  let finalCoverageMapText = coverageMapText;
   let finalThreadMemoryText = threadMemoryText;
   let tokenDegradation: string | undefined;
 
   const totalTokens = () =>
     estimateTokens(
       [
-        finalCoverageMapText,
         finalThreadMemoryText,
         finalTombstoneText,
         ...finalAnchorLines,
@@ -1908,9 +1995,8 @@ async function assembleSmartWindowContext(
       finalRecallCandidates = [];
     }
 
-    // Stage 1.3: Drop coverage map + thread memory together
+    // Stage 1.3: Drop thread memory
     if (totalTokens() > effectiveTokenBudget) {
-      finalCoverageMapText = '';
       finalThreadMemoryText = '';
     }
 
@@ -1948,6 +2034,16 @@ async function assembleSmartWindowContext(
         includesCurrentUserMessage: false,
         currentMessageFilteredOut,
         degradation: `⚠️ 增量上下文 token 预算截断: 预算不足以容纳最小上下文 (${effectiveTokenBudget} tokens)`,
+        contextManifest: buildContextManifest({
+          threadId,
+          burst: [],
+          omitted,
+          anchors: [],
+          droppedBurst: scrubbedBurst,
+          pointerShown: false,
+          pointers: [],
+        }),
+        memoryCalls,
       };
     }
 
@@ -1955,8 +2051,10 @@ async function assembleSmartWindowContext(
   }
 
   // 8. Assemble context packet
+  // F301 Step 3: one coverage statement in the window — the tombstone. The
+  // header keeps only its envelope role (N omitted / M detailed) and the
+  // machine-readable mirror lives in the invocation manifest, not the prompt.
   const sections: string[] = [];
-  if (finalCoverageMapText) sections.push(finalCoverageMapText);
   if (finalThreadMemoryText) sections.push(finalThreadMemoryText);
   if (finalTombstoneText) sections.push(finalTombstoneText);
   if (finalAnchorLines.length > 0) sections.push(...finalAnchorLines);
@@ -1982,8 +2080,26 @@ async function assembleSmartWindowContext(
       includesCurrentUserMessage: false,
       currentMessageFilteredOut,
       degradation: `⚠️ 增量上下文 token 预算截断: 预算不足以容纳最小上下文 (${effectiveTokenBudget} tokens)`,
+      memoryCalls,
     };
   }
+
+  // F301: ledger of what this invocation inlined vs spilled. Derived from the
+  // post-trim state, including the burst head that budget pressure dropped —
+  // those messages are neither inline nor in `omitted`, so recording them is
+  // the only way the ledger stays truthful about what the model never saw.
+  const contextManifest = buildContextManifest({
+    threadId,
+    burst: finalBurstMsgs,
+    omitted,
+    anchors: finalAnchors,
+    droppedBurst: scrubbedBurst.slice(0, Math.max(0, scrubbedBurst.length - finalBurstMsgs.length)),
+    pointerShown: Boolean(finalTombstoneText),
+    pointers: finalRecallCandidates
+      .slice(0, 5)
+      .map((candidate) => ({ kind: 'doc' as const, id: candidate.anchor || candidate.sourcePath || '' }))
+      .filter((pointer) => pointer.id.length > 0),
+  });
 
   return {
     contextText,
@@ -2001,6 +2117,8 @@ async function assembleSmartWindowContext(
     currentMessageFilteredOut,
     degradation: tokenDegradation,
     coverageMap,
+    contextManifest,
+    memoryCalls,
     briefingContext: {
       ...(threadMemorySummary ? { threadMemorySummary } : {}),
       ...(finalAnchorLines.length > 0 ? { anchorSummaries: finalAnchorLines } : {}),

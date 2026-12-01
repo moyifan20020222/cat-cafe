@@ -603,7 +603,7 @@ After text`;
 
   // --- Phase D: Coverage Map + Thread Memory injection ---
 
-  test('AC-D2: smart window includes coverage map JSON', async () => {
+  test('AC-D2 (F301 amended): coverage map is returned structurally, never serialized into the prompt', async () => {
     const messageStore = new MessageStore();
     const deliveryCursorStore = new DeliveryCursorStore();
     const baseTs = Date.now() - 30 * 60_000;
@@ -614,19 +614,21 @@ After text`;
       threadStore: mockThreadStore('Config Thread'),
     });
     const result = await assembleIncrementalContext(deps, 'user-1', 'thread-1', 'opus');
-    assert.ok(
-      result.contextText.includes('[Context Coverage Map]'),
-      `Should have coverage map section: ${result.contextText.slice(0, 200)}`,
-    );
-    // Extract and parse the JSON
-    const mapMatch = result.contextText.match(/\[Context Coverage Map\]\n(\{[^\n]+\})/);
-    assert.ok(mapMatch, 'Coverage map should contain parseable JSON');
-    const parsed = JSON.parse(mapMatch[1]);
+    // The machine-readable map still rides along with the packet — as data.
+    assert.ok(result.coverageMap, 'coverage map should be returned on the result');
+    const parsed = result.coverageMap;
     assert.ok(typeof parsed.omitted === 'object', 'Should have omitted field');
     assert.ok(typeof parsed.burst === 'object', 'Should have burst field');
     assert.ok(Array.isArray(parsed.anchorIds), 'Should have anchorIds array');
     assert.deepStrictEqual(parsed.semanticSearchTerms, ['msg config']);
     assert.ok(!parsed.semanticSearchTerms.includes('thread-1'), 'thread coordinate must not become a semantic query');
+    // …but it is not repeated inside the window: the tombstone is the single
+    // coverage statement the model reads.
+    assert.ok(
+      !result.contextText.includes('[Context Coverage Map]'),
+      `coverage map JSON must not be serialized into the prompt: ${result.contextText.slice(0, 300)}`,
+    );
+    assert.ok(result.contextText.includes('[System: skipped'), 'the omission is still stated once, in prose');
   });
 
   test('AC-D2: smart window includes thread memory when available', async () => {
@@ -671,10 +673,8 @@ After text`;
       threadStore: mockThreadStore('Test Thread', threadMemory),
     });
     const result = await assembleIncrementalContext(deps, 'user-1', 'thread-1', 'opus');
-    const mapMatch = result.contextText.match(/\[Context Coverage Map\]\n(\{[^\n]+\})/);
-    assert.ok(mapMatch, 'Should have coverage map');
-    const parsed = JSON.parse(mapMatch[1]);
-    assert.deepStrictEqual(parsed.threadMemory, { available: true, sessionsIncorporated: 1 });
+    assert.ok(result.coverageMap, 'Should have coverage map');
+    assert.deepStrictEqual(result.coverageMap.threadMemory, { available: true, sessionsIncorporated: 1 });
   });
 
   test('P2-2: threadMemory exceeding maxThreadMemoryTokens is trimmed', async () => {

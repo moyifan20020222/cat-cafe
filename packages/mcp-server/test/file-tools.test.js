@@ -38,6 +38,8 @@ describe('MCP file slice tools', () => {
     assert.ok(text.includes('3: gamma'));
     assert.ok(!text.includes('1: alpha'));
     assert.ok(!text.includes('4: delta'));
+    assert.match(text, /"startLine":4/);
+    assert.match(text, /"tool":"cat_cafe_read_file_slice"/);
   });
 
   test('handleReadFileSlice reads repo-relative docs paths when cwd is allowed', async () => {

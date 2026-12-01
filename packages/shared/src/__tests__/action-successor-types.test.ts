@@ -1,3 +1,8 @@
+// @invariant review re-entry requires a typed reason plus durable evidence
+// @tier smoke
+// @covers packages/shared/src/types/action-successor.ts
+// @mutation packages/shared/src/types/action-successor.ts :: if (!value.returnToPredecessor && !value.terminalPredicate) { :: if (!value.returnToPredecessor && value.terminalPredicate) {
+
 import { describe, expect, it } from 'vitest';
 import {
   actionSuccessorMetadataSchema,

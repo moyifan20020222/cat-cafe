@@ -23,6 +23,8 @@ interface SessionTranscriptRouteOptions extends FastifyPluginOptions {
   sessionChainStore: ISessionChainStore;
   threadStore: IThreadStore;
   transcriptReader: TranscriptReader;
+  /** F301: per-invocation inline/spill ledger. Optional — absent in legacy/test wiring. */
+  contextManifestStore?: import('../domains/memory/ContextManifestStore.js').IContextManifestStore | undefined;
 }
 
 /** Strict integer parse: only pure decimal digit strings (no whitespace, no partial) */
@@ -186,6 +188,7 @@ export async function sessionTranscriptRoutes(
   // GET /api/sessions/:sessionId/invocations/:invocationId — F98 Gap 2
   app.get<{
     Params: { sessionId: string; invocationId: string };
+    Querystring: { cursor?: string; limit?: string };
   }>('/api/sessions/:sessionId/invocations/:invocationId', async (request, reply) => {
     const userId = resolveUserId(request);
     if (!userId) {
@@ -194,6 +197,13 @@ export async function sessionTranscriptRoutes(
     }
 
     const { sessionId, invocationId } = request.params;
+    const pageQuery = z
+      .object({
+        cursor: z.coerce.number().int().min(0).optional(),
+        limit: z.coerce.number().int().min(1).max(200).optional(),
+      })
+      .safeParse(request.query);
+    if (!pageQuery.success) return reply.status(400).send({ error: 'Invalid invocation cursor or limit' });
     const session = await sessionChainStore.get(sessionId);
     if (!session) {
       return reply.status(404).send({ error: 'Session not found' });
@@ -221,7 +231,31 @@ export async function sessionTranscriptRoutes(
       return reply.status(404).send({ error: 'Invocation not found' });
     }
 
-    return reply.send({ invocationId, events, total: events.length });
+    // F301: the inline/spill ledger rides along with the events it describes.
+    // Null when the invocation ran on the warm path (nothing was spilled).
+    let contextManifest: unknown = null;
+    if (opts.contextManifestStore) {
+      try {
+        contextManifest = opts.contextManifestStore.get(invocationId)?.manifest ?? null;
+      } catch {
+        // fail-open: a ledger read must never break transcript inspection
+        contextManifest = null;
+      }
+    }
+
+    // Legacy HTTP callers retain the full response; MCP explicitly requests pages.
+    const cursor = pageQuery.data.cursor ?? 0;
+    const matching = events.filter((event) => event.eventNo >= cursor);
+    const page = pageQuery.data.limit ? matching.slice(0, pageQuery.data.limit) : matching;
+    return reply.send({
+      invocationId,
+      sessionId,
+      threadId: session.threadId,
+      events: page,
+      total: events.length,
+      contextManifest,
+      ...(matching.length > page.length ? { nextCursor: { eventNo: matching[page.length].eventNo } } : {}),
+    });
   });
 
   // GET /api/threads/:threadId/sessions/search — Full-text search

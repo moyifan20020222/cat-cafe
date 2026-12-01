@@ -33,6 +33,8 @@ export interface TelemetryRoutesOptions {
   checkReadiness?: () => Promise<ReadinessResult>;
   /** F167 Phase O PR-O2b: bounded grounding sample store. */
   groundingSampleStore?: IGroundingSampleStore | null;
+  /** F301: inline/spill ledger — powers the spill-adoption rollup. */
+  contextManifestStore?: import('../domains/memory/ContextManifestStore.js').IContextManifestStore | null;
 }
 
 /**
@@ -183,6 +185,40 @@ export const telemetryRoutes: FastifyPluginAsync<TelemetryRoutesOptions> = async
 
     const snapshots = opts.metricsSnapshotStore.query(since, limit);
     return { snapshots, count: snapshots.length };
+  });
+
+  /**
+   * GET /api/telemetry/context-spill — F301 spill-pointer adoption rollup.
+   *
+   * Question it answers: when the smart window spilled a range and handed the
+   * model an executable `get_thread_context` pointer, did the model ever use it?
+   *
+   * Honesty rules baked into the rollup:
+   *  - Denominator is invocations whose prompt actually carried a pointer
+   *    (`pointerShown !== false`); a tombstone dropped by budget pressure is not
+   *    counted, otherwise the rate would read "ignored a pointer it never saw".
+   *  - Matching a windowed read to a spill is CORRELATION, not proof of cause —
+   *    the model may have wanted that range for its own reasons. Use it to spot
+   *    a dead pointer (rate ≈ 0) or a wasted inline budget, not as a citation.
+   *
+   * Query: `hours` (1..720, default 24), `limit` (manifests scanned, default 2000).
+   */
+  app.get<{ Querystring: { hours?: string; limit?: string } }>('/api/telemetry/context-spill', async (request, reply) => {
+    if (!requireSession(request, reply)) return;
+
+    if (!opts.contextManifestStore) {
+      return reply.status(503).send({ error: 'Context manifest store not available' });
+    }
+
+    const hours = Math.min(Math.max(1, Number.parseInt(request.query.hours ?? '24', 10) || 24), 24 * 30);
+    const limit = Math.min(Math.max(1, Number.parseInt(request.query.limit ?? '2000', 10) || 2000), 10_000);
+    const windowEndMs = Date.now();
+
+    return opts.contextManifestStore.getSpillAdoption({
+      windowStartMs: windowEndMs - hours * 60 * 60 * 1000,
+      windowEndMs,
+      limit,
+    });
   });
 
   /**

@@ -465,6 +465,10 @@ export async function* routeParallel(
   // F148 OQ-2: Collect tool names and coverage maps per cat for context eval
   const catToolNames = new Map<string, string[]>();
   const catCoverageMap = new Map<string, ContextEvalInput['coverageMap']>();
+  /** F301: inline/spill ledger per cat, handed to invokeSingleCat for persistence. */
+  const contextManifestByCat = new Map<string, import('./context-transport.js').ContextManifest>();
+  // F302 A-2: per-cat memory calls, same lifetime as the manifest map.
+  const memoryCallsByCat = new Map<string, import('./route-helpers.js').ContextMemoryCall[]>();
 
   const streams = await Promise.all(
     targetCats.map(async (catId) => {
@@ -768,6 +772,8 @@ export async function* routeParallel(
         );
         boundaryByCat.set(catId, inc.boundaryId);
         incrementallyExposedMessageIds = inc.exposedMessageIds;
+        if (inc.contextManifest) contextManifestByCat.set(catId, inc.contextManifest);
+        if (inc.memoryCalls?.length) memoryCallsByCat.set(catId, inc.memoryCalls);
         if (inc.pushRecallPresentations?.length) {
           pushRecallPresentationsByCat.set(catId, [
             ...(pushRecallPresentationsByCat.get(catId) ?? []),
@@ -954,6 +960,8 @@ export async function* routeParallel(
       if (catSignal?.aborted) {
         return (async function* skipCancelledCat(): AsyncGenerator<AgentMessage> {})();
       }
+      const catContextManifest = contextManifestByCat.get(catId);
+      const catMemoryCalls = memoryCallsByCat.get(catId);
       return invokeSingleCat(deps.invocationDeps, {
         catId,
         service,
@@ -995,6 +1003,8 @@ export async function* routeParallel(
           ...(options.freshnessSupplementId ? { freshnessSupplementId: options.freshnessSupplementId } : {}),
         },
         promptMessageIds: exactPromptMessageIds,
+        ...(catContextManifest ? { contextManifest: catContextManifest } : {}),
+        ...(catMemoryCalls ? { memoryCalls: catMemoryCalls } : {}),
         ...(options.onPromptMessagesExposed ? { onPromptMessagesExposed: options.onPromptMessagesExposed } : {}),
         isLastCat: false,
       });

@@ -1401,6 +1401,12 @@ export async function* routeSerial(
       const invocationMessagePrompt = prompt;
       let rebuildPromptWithBootstrap: ((bootstrap: string) => string) | undefined;
       let explicitlyExposedMessageIds: string[] = [];
+      /** F301: inline/spill ledger for this cat, persisted once invocationId exists. */
+      let invocationContextManifest: import('./context-transport.js').ContextManifest | undefined;
+      // F302 A-2: memory-system calls measured while assembling this cat's
+      // window. Carried alongside the manifest so the run row can record what
+      // building the prompt cost, not just what running it cost.
+      let invocationMemoryCalls: import('./route-helpers.js').ContextMemoryCall[] | undefined;
       if (incrementalMode) {
         // Serial incremental mode depends on AgentRouter having appended current user message first.
         // We still explicitly include `message` when that message is not present in unseen rows.
@@ -1442,6 +1448,8 @@ export async function* routeSerial(
         );
         deliveryBoundaryId = inc.boundaryId;
         incrementallyExposedMessageIds = inc.exposedMessageIds;
+        if (inc.contextManifest) invocationContextManifest = inc.contextManifest;
+        if (inc.memoryCalls?.length) invocationMemoryCalls = inc.memoryCalls;
         if (inc.pushRecallPresentations?.length) {
           currentPushRecallPresentations.push(...inc.pushRecallPresentations);
         }
@@ -2043,6 +2051,8 @@ export async function* routeSerial(
           ...(options.freshnessSupplementId ? { freshnessSupplementId: options.freshnessSupplementId } : {}),
         },
         promptMessageIds: exactPromptMessageIds,
+        ...(invocationContextManifest ? { contextManifest: invocationContextManifest } : {}),
+        ...(invocationMemoryCalls ? { memoryCalls: invocationMemoryCalls } : {}),
         ...(options.onPromptMessagesExposed
           ? {
               onPromptMessagesExposed: async (input) => {

@@ -6,6 +6,7 @@
 import './helpers/setup-cat-registry.js';
 import assert from 'node:assert/strict';
 import { after, before, describe, test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 
 /** Helper: create a mock StoredMessage */
 function mockMsg(overrides) {
@@ -344,7 +345,8 @@ describe('cross-post sender variant: distinguish same-family cats', () => {
     // Fix: restore from template after reset so subsequent describe blocks (F052) find codex etc.
     const { catRegistry } = await import('../node_modules/@cat-cafe/shared/dist/index.js');
     const { loadCatConfig, toAllCatConfigs } = await import('../dist/config/cat-config-loader.js');
-    const TEMPLATE_PATH = new URL('../../../cat-template.json', import.meta.url).pathname;
+    // `new URL(...).pathname` yields "/D:/..." on Windows, which no fs call accepts.
+    const TEMPLATE_PATH = fileURLToPath(new URL('../../../cat-template.json', import.meta.url));
     catRegistry.reset();
     const allConfigs = toAllCatConfigs(loadCatConfig(TEMPLATE_PATH));
     for (const [id, config] of Object.entries(allConfigs)) {

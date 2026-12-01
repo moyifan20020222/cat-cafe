@@ -167,6 +167,7 @@ export type AgentMessageType =
   | 'text'
   | 'tool_use'
   | 'tool_result'
+  | 'tool_progress' // F303: non-final tool update — liveness evidence only, never rendered as a bubble
   | 'error'
   | 'done'
   | 'a2a_handoff'

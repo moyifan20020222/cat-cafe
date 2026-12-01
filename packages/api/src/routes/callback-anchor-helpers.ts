@@ -92,9 +92,28 @@ export interface AnchorableMessage {
   catId: string | null;
   content: string;
   timestamp: number;
+  replyTo?: string;
+  extra?: { stream?: { invocationId?: string; turnInvocationId?: string } };
+}
+
+/** Relationships come only from canonical fields, never text matching. Targets
+ * are read through their existing authorized routes; no related body is copied. */
+export function messageRecallNavigation(item: AnchorableMessage, threadId: string, agentKeyCatId?: string) {
+  const selector = agentKeyCatId ? { agentKeyCatId } : {};
+  const invocationId = item.extra?.stream?.turnInvocationId ?? item.extra?.stream?.invocationId;
+  return {
+    thread: {
+      tool: 'cat_cafe_get_thread_context',
+      args: { threadId, messageId: item.id, before: 3, after: 3, ...selector },
+    },
+    sessions: { tool: 'cat_cafe_list_session_chain', args: { threadId, ...(item.catId ? { catId: item.catId } : {}) } },
+    ...(item.replyTo ? { reply: messageDrillDown(item.replyTo, agentKeyCatId) } : {}),
+    ...(invocationId ? { invocationId } : {}),
+  };
 }
 
 export interface AnchoredThreadMessage {
+  navigation: ReturnType<typeof messageRecallNavigation>;
   id: string;
   threadId: string;
   timestamp: number;
@@ -141,6 +160,7 @@ export function anchorThreadMessage(
     contentLength: item.content.length,
     truncated,
     drillDown: messageDrillDown(item.id, opts.agentKeyCatId),
+    navigation: messageRecallNavigation(item, opts.effectiveThreadId, opts.agentKeyCatId),
     ...(opts.imagePaths && opts.imagePaths.length > 0 ? { imagePaths: opts.imagePaths } : {}),
     ...(opts.imageUrls && opts.imageUrls.length > 0 ? { imageUrls: opts.imageUrls } : {}),
   };

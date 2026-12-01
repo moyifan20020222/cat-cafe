@@ -571,6 +571,7 @@ describe('B6: multi_mention queue dispatch', () => {
     assert.equal(hooks.size, 1);
     const [entryId] = hooks.keys();
     mockQueueProcessor.simulateComplete(entryId, 'succeeded', 'I reviewed it, looks good!');
+    await new Promise((resolve) => setImmediate(resolve));
 
     // After completion, orchestrator should be done (all 1 target responded)
     assert.equal(orch.getStatus(requestId), 'done');
@@ -611,6 +612,7 @@ describe('B6: multi_mention queue dispatch', () => {
 
     // Complete second target
     mockQueueProcessor.simulateComplete(entryIds[1], 'succeeded', 'Gemini response');
+    await new Promise((resolve) => setImmediate(resolve));
     assert.equal(orch.getStatus(requestId), 'done');
 
     // Both responses should be in the flush message

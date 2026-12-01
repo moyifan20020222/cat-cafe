@@ -615,6 +615,10 @@ export interface AgentRouterOptions {
   freshnessReinvokeCheck?: import('../invocation/invoke-single-cat.js').InvocationDeps['freshnessReinvokeCheck'];
   /** Durable per-child execution lifecycle; independent from callback-auth registry TTL. */
   turnExecutionStore?: import('../../stores/ports/TurnExecutionStore.js').ITurnExecutionStore;
+  /** F301: per-invocation inline/spill ledger (fail-open, optional in tests). */
+  contextManifestStore?: import('../../../../memory/ContextManifestStore.js').IContextManifestStore;
+  /** F302: per-invocation run ledger (fail-open, optional in tests). */
+  evalRunStore?: import('../../../../memory/EvalRunStore.js').IEvalRunStore;
   /** F254 Phase C: Freshness state store for carrier tier persistence */
   freshnessStateStore?: import('../../freshness/FreshnessInvocationStateStore.js').FreshnessInvocationStateStore;
   /** F254 D2: invocation-scoped provider-native freshness broker factory. */
@@ -703,6 +707,10 @@ export class AgentRouter {
   /** F254 B3 */
   private freshnessReinvokeCheck?: import('../invocation/invoke-single-cat.js').InvocationDeps['freshnessReinvokeCheck'];
   private turnExecutionStore?: import('../../stores/ports/TurnExecutionStore.js').ITurnExecutionStore;
+  /** F301 inline/spill ledger. */
+  private contextManifestStore?: import('../../../../memory/ContextManifestStore.js').IContextManifestStore;
+  /** F302 run ledger. */
+  private evalRunStore?: import('../../../../memory/EvalRunStore.js').IEvalRunStore;
   /** F254 Phase C */
   private freshnessStateStore?: import('../../freshness/FreshnessInvocationStateStore.js').FreshnessInvocationStateStore;
   /** F254 D2 */
@@ -834,6 +842,8 @@ export class AgentRouter {
     this.a2aDispatchDispositionService = options.a2aDispatchDispositionService;
     this.freshnessReinvokeCheck = options.freshnessReinvokeCheck;
     this.turnExecutionStore = options.turnExecutionStore;
+    this.contextManifestStore = options.contextManifestStore;
+    this.evalRunStore = options.evalRunStore;
     this.freshnessStateStore = options.freshnessStateStore;
     this.providerNativeFreshnessFactory = options.providerNativeFreshnessFactory;
     this.freshnessEventLog = options.freshnessEventLog;
@@ -1459,6 +1469,8 @@ export class AgentRouter {
         threadStore: this.threadStore,
         apiUrl: `http://127.0.0.1:${apiPort}`,
         ...(this.turnExecutionStore ? { turnExecutionStore: this.turnExecutionStore } : {}),
+        ...(this.contextManifestStore ? { contextManifestStore: this.contextManifestStore } : {}),
+        ...(this.evalRunStore ? { evalRunStore: this.evalRunStore } : {}),
         ...(this.taskProgressStore ? { taskProgressStore: this.taskProgressStore } : {}),
         ...(this.sessionChainStore ? { sessionChainStore: this.sessionChainStore } : {}),
         ...(this.runtimeSessionStore ? { runtimeSessionStore: this.runtimeSessionStore } : {}),

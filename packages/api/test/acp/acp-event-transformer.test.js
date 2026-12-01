@@ -146,8 +146,10 @@ describe('transformAcpEvent', () => {
   });
 
   // F197 AC-A2/A3/A6 — tool_call_update lifecycle
-  it('tool_call_update without status (progress) → null (F197 AC-A2: no double-pending)', () => {
-    // Progress update for a toolCallId that already has pending tool_use → don't re-emit
+  it('tool_call_update without status (progress) → tool_progress, not a second tool_use (F303)', () => {
+    // Progress update for a toolCallId that already has pending tool_use → don't
+    // re-emit tool_use, but do record that the call is still alive. F303 turned
+    // this from a dropped event into the only liveness evidence ACP provides.
     const state = createAcpSessionState();
     // Pre-seed state: toolCallId tc-xx already has emitted tool_use
     state.emittedToolUseByCallId.add('tc-xx');
@@ -161,7 +163,26 @@ describe('transformAcpEvent', () => {
       },
     };
     const result = transformAcpEvent(update, catId, metadata, state);
-    assert.equal(result, null, 'F197 KD-5: progress update must not re-emit tool_use');
+    assert.ok(result, 'progress must produce an event');
+    const message = Array.isArray(result) ? result.at(-1) : result;
+    assert.equal(message.type, 'tool_progress', 'F197 KD-5: progress never re-emits tool_use');
+    assert.equal(message.toolUseId, 'tc-xx');
+    assert.equal(message.toolName, 'read_file');
+    // The body is not copied: a receipt needs the timestamp, not the blurb.
+    assert.equal(message.content, undefined);
+  });
+
+  it('throttles tool_progress for the same call, so a chatty CLI cannot flood the transcript', () => {
+    const state = createAcpSessionState();
+    state.emittedToolUseByCallId.add('tc-throttle');
+    const update = {
+      sessionId: 's1',
+      update: { sessionUpdate: 'tool_call_update', toolCallId: 'tc-throttle', toolName: 'Bash' },
+    };
+    const first = transformAcpEvent(update, catId, metadata, state);
+    const second = transformAcpEvent(update, catId, metadata, state);
+    assert.ok(first);
+    assert.equal(second, null, 'a second update inside the throttle window is dropped');
   });
 
   it('tool_call_update(status=completed) for existing toolCallId → tool_result only (F197 AC-A2)', () => {
@@ -367,6 +388,117 @@ describe('transformAcpEvent', () => {
     assert.equal(final.content, '{"hits":3}');
   });
 
+  // F303 AC-3: ACP already reports a structured terminal status plus a native
+  // call id. Dropping them made every ACP tool result look successful (F302
+  // errorCount systematically 0) and forced FIFO pairing for concurrent tools.
+  it('final tool_call carries toolUseId + toolResultStatus=ok (F303 AC-3)', () => {
+    const state = createAcpSessionState();
+    const result = transformAcpEvent(
+      {
+        sessionId: 's1',
+        update: {
+          sessionUpdate: 'tool_call',
+          toolCallId: 'tc-id-ok',
+          status: 'completed',
+          title: 'read_file',
+          content: { type: 'text', text: 'body' },
+        },
+      },
+      catId,
+      metadata,
+      state,
+    );
+    assert.ok(Array.isArray(result));
+    assert.equal(result[0].toolUseId, 'tc-id-ok');
+    assert.equal(result[0].toolResultStatus, undefined, 'intent carries no verdict');
+    assert.equal(result[1].toolUseId, 'tc-id-ok');
+    assert.equal(result[1].toolResultStatus, 'ok');
+  });
+
+  it('failed tool_call reports error, not ok (F303 AC-3)', () => {
+    const state = createAcpSessionState();
+    const result = transformAcpEvent(
+      {
+        sessionId: 's1',
+        update: {
+          sessionUpdate: 'tool_call',
+          toolCallId: 'tc-id-fail',
+          status: 'failed',
+          title: 'bash',
+          content: { type: 'text', text: 'exit 1' },
+        },
+      },
+      catId,
+      metadata,
+      state,
+    );
+    assert.ok(Array.isArray(result));
+    assert.equal(result[1].toolResultStatus, 'error');
+    assert.equal(result[1].toolUseId, 'tc-id-fail');
+  });
+
+  it('tool_call_update(failed) for a pending toolCallId → tool_result error with id (F303 AC-3)', () => {
+    const state = createAcpSessionState();
+    state.emittedToolUseByCallId.add('tc-upd-fail');
+    const result = transformAcpEvent(
+      {
+        sessionId: 's1',
+        update: {
+          sessionUpdate: 'tool_call_update',
+          toolCallId: 'tc-upd-fail',
+          status: 'failed',
+          toolName: 'bash',
+          content: { type: 'text', text: 'permission denied' },
+        },
+      },
+      catId,
+      metadata,
+      state,
+    );
+    assert.equal(result.type, 'tool_result');
+    assert.equal(result.toolResultStatus, 'error');
+    assert.equal(result.toolUseId, 'tc-upd-fail');
+  });
+
+  it('in_progress tool_call carries the id so the later result pairs by identity (F303 AC-3)', () => {
+    const state = createAcpSessionState();
+    const pending = transformAcpEvent(
+      {
+        sessionId: 's1',
+        update: {
+          sessionUpdate: 'tool_call',
+          toolCallId: 'tc-concurrent-a',
+          status: 'in_progress',
+          title: 'search_evidence',
+        },
+      },
+      catId,
+      metadata,
+      state,
+    );
+    assert.equal(pending.type, 'tool_use');
+    assert.equal(pending.toolUseId, 'tc-concurrent-a', 'without this, concurrent same-name calls mis-pair by FIFO');
+
+    const done = transformAcpEvent(
+      {
+        sessionId: 's1',
+        update: {
+          sessionUpdate: 'tool_call_update',
+          toolCallId: 'tc-concurrent-a',
+          status: 'completed',
+          toolName: 'search_evidence',
+          content: { type: 'text', text: '{"hits":1}' },
+        },
+      },
+      catId,
+      metadata,
+      state,
+    );
+    assert.equal(done.type, 'tool_result');
+    assert.equal(done.toolUseId, 'tc-concurrent-a');
+    assert.equal(done.toolResultStatus, 'ok');
+  });
+
   it('final tool_call followed by final tool_call_update for same toolCallId → second is null (cloud-1 P2)', () => {
     // Cloud reviewer flagged: even though finalEmittedByCallId is set after first
     // final, second final from different sessionUpdate kind must also be guarded.
@@ -408,7 +540,8 @@ describe('transformAcpEvent', () => {
 
   it('no-status content fallback removed — progress NOT promoted to final (F197 KD-6 / AC-A4)', () => {
     // Pre-fix bug: no-status content was being treated as final.
-    // Post-fix: only status=completed/failed triggers tool_result; progress stays null.
+    // Post-fix: only status=completed/failed triggers tool_result. F303 keeps
+    // the update as progress evidence, but it must still never become a result.
     const state = createAcpSessionState();
     state.emittedToolUseByCallId.add('tc-prog');
     const update = {
@@ -422,7 +555,9 @@ describe('transformAcpEvent', () => {
       },
     };
     const result = transformAcpEvent(update, catId, metadata, state);
-    assert.equal(result, null, 'KD-6: no-status content must not be treated as final');
+    const message = Array.isArray(result) ? result.at(-1) : result;
+    assert.equal(message.type, 'tool_progress', 'KD-6: no-status content must not be treated as final');
+    assert.notEqual(message.type, 'tool_result');
   });
 
   it('plan → system_info with type=plan', () => {

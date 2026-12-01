@@ -12,6 +12,8 @@ completed: 2026-03-09
 
 > **Status**: done | **Owner**: 三猫
 
+2026-12-01 协作边界复核：普通多猫研究请求的结果展示与主 Agent 续跑分别验收；只有可信普通来源、Thread 可验证且队列可用时，结果才排队交回 callbackTo。缺少队列/来源证明或携带结构化 action 时展示结果并返回明确的 callbackDelivery 原因，不能降级绕过原有权限和终态约束。步骤依赖也不能只靠 `#execute` 的顺序调用保证。对照请求、源码语义和验证记录见 [Agent 协作边界](../design/agent-collaboration-boundaries.md)。
+
 ## Why
 
 ### 核心痛点（operator采访 2026-03-08 20:25-20:36）

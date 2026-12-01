@@ -41,6 +41,11 @@ import {
 } from '../config/cat-config-loader.js';
 import { getCatModel } from '../config/cat-models.js';
 import { resolveCodexCarrierTruth } from '../config/codex-cli.js';
+import {
+  type CodexModelCatalogFallback,
+  type CodexModelCatalogResponse,
+  codexModelCatalogService,
+} from '../config/codex-model-catalog.js';
 import { configEventBus, createChangeSetId } from '../config/config-event-bus.js';
 import { getConfiguredMemberWindowSetting, resolveContextCapacity } from '../config/context-capacity.js';
 import { inferOpenCodeProviderFromModelName } from '../config/opencode-model.js';
@@ -672,9 +677,31 @@ async function cleanupBlockedMcpForAllProjects(projectRoot: string, deletedCatId
 interface CatsRoutesOptions {
   onCatalogChanged?: (cats: Record<string, CatConfig>) => Promise<void> | void;
   resolveContextCapacitySnapshot?: (catId: CatId) => InvocationCapacitySnapshot | undefined;
+  resolveCodexModelCatalog?: (fallback: CodexModelCatalogFallback) => Promise<CodexModelCatalogResponse>;
 }
 
 export const catsRoutes: FastifyPluginAsync<CatsRoutesOptions> = async (app, opts) => {
+  app.get('/api/codex-model-catalog', async () => {
+    let fallback: CodexModelCatalogFallback = { models: [] };
+    try {
+      const projectRoot = resolveProjectRoot();
+      const templatePath = resolveProjectTemplatePath(projectRoot);
+      const raw = JSON.parse(await import('node:fs').then((fs) => fs.promises.readFile(templatePath, 'utf-8'))) as {
+        clientDefaults?: Record<string, { defaultModel?: string; models?: string[] }>;
+      };
+      const codexDefaults = raw.clientDefaults?.codex;
+      fallback = {
+        ...(codexDefaults?.defaultModel ? { defaultModel: codexDefaults.defaultModel } : {}),
+        models: Array.isArray(codexDefaults?.models) ? codexDefaults.models : [],
+      };
+    } catch {
+      // The runtime catalog remains useful without a project template; the service will
+      // return an empty fallback if the installed CLI is also unavailable.
+    }
+
+    return await (opts.resolveCodexModelCatalog ?? ((models) => codexModelCatalogService.getCatalog(models)))(fallback);
+  });
+
   // GET /api/cat-templates - 获取角色模板（纯灵魂层，不含 client/model 绑定）
   app.get('/api/cat-templates', async () => {
     try {

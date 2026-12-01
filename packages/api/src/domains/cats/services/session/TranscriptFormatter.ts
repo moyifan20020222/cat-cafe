@@ -10,6 +10,7 @@
 import type { TranscriptEvent } from './TranscriptReader.js';
 
 export interface ChatMessage {
+  eventNo: number;
   role: string;
   content: string;
   timestamp: number;
@@ -47,6 +48,7 @@ export function formatEventsChat(events: TranscriptEvent[]): ChatMessage[] {
     if (!content) continue;
 
     messages.push({
+      eventNo: evt.eventNo,
       role: TYPE_TO_ROLE[evtType] ?? evtType,
       content,
       timestamp: evt.t,

@@ -12,6 +12,7 @@ import { HubObservabilityTab } from '../HubObservabilityTab';
 import { HubRoutingPolicyTab } from '../HubRoutingPolicyTab';
 import { HubRuntimeSessionsTab } from '../HubRuntimeSessionsTab';
 import { HubToolUsageTab } from '../HubToolUsageTab';
+import { LlmCallDashboard } from '../LlmCallDashboard';
 import { DEFAULT_OPS_SUBSECTION, OPS_SUBSECTIONS } from './ops-nav-config';
 
 const OPS_TABS = OPS_SUBSECTIONS.map((s) => ({ key: s.id, label: s.label }));
@@ -76,6 +77,7 @@ function OpsSubsectionContent({
     case 'usage':
       return (
         <div className="space-y-6">
+          <LlmCallDashboard />
           <HubRoutingPolicyTab />
           <HubToolUsageTab />
         </div>

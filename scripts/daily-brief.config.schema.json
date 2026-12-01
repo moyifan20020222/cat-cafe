@@ -1,0 +1,132 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "daily-brief 配置",
+  "description": "每日情报收集『交互板』配置 schema。topics 决定采集什么，preferences 决定个性化，settings 决定怎么采。",
+  "type": "object",
+  "required": ["version", "settings", "topics"],
+  "properties": {
+    "version": { "type": "integer", "const": 1 },
+    "settings": {
+      "type": "object",
+      "properties": {
+        "outputDir": { "type": "string", "description": "digest 输出目录（相对项目根）" },
+        "windowDays": { "type": "integer", "description": "采集时间窗天数，1 = 仅当天" },
+        "fetchTimeoutMs": { "type": "integer", "description": "单源取数超时（毫秒）" },
+        "steamNewsCount": { "type": "integer", "description": "Steam 每游戏默认拉取新闻条数" },
+        "scheduleHint": { "type": "string", "description": "建议触发时间，仅作文档提示" },
+        "glossary": { "type": "boolean", "description": "是否生成术语速查页脚" },
+        "enrichDanger": { "type": "boolean", "description": "是否做危险评级富化" }
+      }
+    },
+    "preferences": {
+      "type": "object",
+      "description": "个性化偏好；交互板『偏好』区编辑的就是这里。",
+      "properties": {
+        "steam": {
+          "type": "object",
+          "properties": {
+            "watchedGames": {
+              "type": "array",
+              "description": "你关注的游戏清单；steam-updates 自动派生自这里，命中即高亮。",
+              "items": {
+                "type": "object",
+                "required": ["appId", "name"],
+                "properties": {
+                  "appId": { "type": "integer" },
+                  "name": { "type": "string" }
+                }
+              }
+            },
+            "favoriteGenres": {
+              "type": "array",
+              "items": { "type": "string" },
+              "description": "偏好游戏类型；steam-discover 据此推荐新游/特惠"
+            },
+            "alertTriggers": {
+              "type": "array",
+              "items": { "type": "string" },
+              "description": "关注触发类型：update/patch/free-weekend/discount/new-release"
+            }
+          }
+        },
+        "aiSecurity": {
+          "type": "object",
+          "properties": {
+            "minDanger": {
+              "type": "string",
+              "enum": ["low", "medium", "high", "critical"],
+              "description": "AI 安全最低危险等级过滤（中文映射：低危/中危/高危/严重）"
+            },
+            "focusEcosystems": {
+              "type": "array",
+              "items": { "type": "string" },
+              "description": "GitHub Advisory 重点生态：pip / npm 等"
+            }
+          }
+        }
+      }
+    },
+    "topics": {
+      "type": "array",
+      "description": "采集主题列表；交互板增删内容就是改这个数组。",
+      "items": {
+        "type": "object",
+        "required": ["id", "label", "type", "enabled"],
+        "properties": {
+          "id": { "type": "string", "description": "唯一标识，命令行 --topic=<id> 可单独跑" },
+          "label": { "type": "string", "description": "digest 中的章节标题" },
+          "type": {
+            "type": "string",
+            "enum": ["nvd", "steam", "github-advisory", "rss", "steam-discover", "websearch"],
+            "description": "nvd=NVD CVE API；steam=Steam GetNewsForApp；github-advisory=GitHub 安全公告；rss=新闻订阅；steam-discover=按偏好类型发现新游/特惠；websearch=WorkBuddy 专属（CLI 跳过）"
+          },
+          "enabled": { "type": "boolean" },
+          "keywords": { "type": "array", "items": { "type": "string" }, "description": "nvd / github-advisory / rss 主题的关键词过滤" },
+          "severityMin": {
+            "type": "string",
+            "enum": ["LOW", "MEDIUM", "HIGH", "CRITICAL"],
+            "description": "nvd / github-advisory 主题：最低严重度过滤"
+          },
+          "ecosystems": { "type": "array", "items": { "type": "string" }, "description": "github-advisory 主题：按生态过滤（pip/npm）" },
+          "feeds": { "type": "array", "items": { "type": "string" }, "description": "rss 主题：RSS 源 URL 列表" },
+          "appIds": { "type": "array", "items": { "type": "integer" }, "description": "steam 主题：关注游戏的 appid 列表（显式）" },
+          "appIdsFrom": { "type": "string", "description": "steam 主题：从 preferences 路径派生 appid，如 preferences.steam.watchedGames" },
+          "newsCount": { "type": "integer", "description": "steam 主题：每游戏拉取条数" },
+          "genresFrom": { "type": "string", "description": "steam-discover 主题：从 preferences 路径派生偏好类型，如 preferences.steam.favoriteGenres" },
+          "genres": { "type": "array", "items": { "type": "string" }, "description": "steam-discover 主题：显式偏好类型（与 genresFrom 二选一）" },
+          "includeNewRelease": { "type": "boolean", "description": "steam-discover：是否纳入新发售" },
+          "includeSpecials": { "type": "boolean", "description": "steam-discover：是否纳入特惠" },
+          "queries": { "type": "array", "items": { "type": "string" }, "description": "websearch 主题：检索词" },
+          "note": { "type": "string", "description": "备注（显示在面板与 digest）" }
+        }
+      }
+    },
+    "notifier": {
+      "type": "object",
+      "description": "高危快报推送配置；webhook 留空则仅写入本地 alerts.json。",
+      "properties": {
+        "webhook": { "type": "string", "description": "webhook URL（飞书/企业微信/自定义）。空 = 仅本地 alerts.json" },
+        "webhookType": { "type": "string", "enum": ["feishu", "generic"], "description": "feishu = 文本卡片；generic = JSON" },
+        "email": { "type": "string", "description": "暂未实现（无 SMTP 依赖），设置会提示改用 webhook" }
+      }
+    },
+    "alert": {
+      "type": "object",
+      "description": "高危实时快报差量监控参数。",
+      "properties": {
+        "windowHours": { "type": "integer", "description": "NVD 差量窗口（小时），默认 48" },
+        "steamWindowHours": { "type": "integer", "description": "Steam 关注游戏差量窗口（小时），默认 24" },
+        "sourceFailThreshold": { "type": "integer", "description": "源健康：连续失败达该次数视为失联并写入告警，默认 3" }
+      }
+    },
+    "llm": {
+      "type": "object",
+      "description": "加工层 LLM 增强配置；apiKey 留空（或环境变量未设置）时自动降级为规则模板。",
+      "properties": {
+        "baseUrl": { "type": "string", "description": "OpenAI 兼容端点，如 https://api.openai.com/v1；环境变量 LLM_BASE_URL 可覆盖" },
+        "model": { "type": "string", "description": "模型名，如 gpt-4o-mini；环境变量 LLM_MODEL 可覆盖" },
+        "apiKey": { "type": "string", "description": "API Key；环境变量 LLM_API_KEY 可覆盖（优先级更高）" }
+      }
+    }
+  }
+}

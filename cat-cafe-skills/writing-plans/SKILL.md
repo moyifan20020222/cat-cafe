@@ -5,7 +5,7 @@ description: >
   将 spec/需求拆分为可执行的分步实施计划。
   Use when: 有 spec 或需求，准备动手前需要拆分步骤。
   Not for: trivial 改动（≤5 行）、已有详细计划。
-  Output: 分步实施计划（含 TDD 步骤和检查点）。
+  Output: 分步实施计划 + 验证计划（共享 INV 编号，含 TDD 步骤与检查点）。
 triggers:
   - "写计划"
   - "implementation plan"
@@ -56,6 +56,38 @@ Plan 涉及**有生命周期的状态对象**（thread 标记 / carrier / sessio
 
 - 范例：*(internal reference removed)*（球态纯投影 + INV-1~9 + test matrix 即写码顺序）
 - 反例：同 feature PR-A1 plan 段（一行"幂等懒创建"→ remote review 20 轮逐边补课）
+
+## Two-Output Contract（实现计划 + 验证计划）
+
+Stateful Object Gate 管的是「状态边不会漏」，但它只覆盖有生命周期的对象。行为变更还有第二个漏点：**计划里写了怎么测，却没有一份测试侧能直接照着执行的契约**，于是测试在实现完之后才临时补，回归语料库收不到稳定条目。
+
+非 trivial 且改变可观测行为的计划，输出两份文件，共享同一套 INV 编号：
+
+| 文件 | 读者 | 内容 |
+|---|---|---|
+| `feature-specs/YYYY-MM-DD-<feature>.md` | 实现 | Goal / AC / INV-N / Task（每步标注覆盖哪条 INV） |
+| `feature-specs/YYYY-MM-DD-<feature>.verify.md` | 测试与 review | 同一份 INV-N + 每条 INV 的验证入口 |
+
+**INV 只在 Plan 里定义一次。** Verify 只引用编号，不复制语义；两边对不上号时以 Plan 为准，先改 Plan 再改测试。
+
+Verify 里每条 INV 至少三行，格式与回归语料库对齐：
+
+```
+INV-3 → packages/api/test/<area>.test.js
+  entry: import <module under test> from packages/api/src/<path>
+  @invariant: <一句话，可直接抄到测试文件顶部>
+  @mutation: <file> :: <find> :: <replace>
+```
+
+- `@mutation` 缺失时写 `mutation: pending`，但 `pnpm regression:probe` 会把它算作不可反证，不能当作已验证。
+- `entry` 必须指向测试实际 import 的实现文件。指着 `src` 却由 `dist` 提供实现时，反证会被判成 `unreached`，那是靶心写错，不是断言弱。
+
+**INV 的准入标准**：重写实现后，这条是否仍然必须成立？
+
+- 成立 → INV（例：退款金额永不为负）
+- 不成立 → 实现细节（例：调用 refundService 时第三个参数传 true），写进 Task，不进 INV
+
+**跳过条件**：trivial 改动、纯文档、确定性生成物刷新、已有精确 checker 覆盖的机械改动。跳过要在 Plan 里写一行 `Verify plan: not needed — <reason>`，不能默不作声。
 
 ## Bite-Sized Task Granularity
 
