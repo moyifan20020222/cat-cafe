@@ -21,6 +21,8 @@ import {
   conciergeVerifiedToolTargetsPerReply,
 } from '../../../../../infrastructure/telemetry/instruments.js';
 import { estimateTokens } from '../../../../../utils/token-counter.js';
+// F-REVIEW ⑥: 消费派发层暂存的 review subject（producer: review-dispatch.dispatchPeerReview）
+import { takePendingReviewSubject } from '../../../../community/github/review-dispatch.js';
 import { conciergeContextForCat, prepareConciergeContext } from '../../../../concierge/ConciergeRoutingInterceptor.js';
 import {
   buildConciergeActions,
@@ -46,8 +48,6 @@ import type { PushRecallPresentation } from '../../../../memory/f200-types.js';
 import type { PreparedProactiveMemoryNudge } from '../../../../memory/ProactiveMemoryNudgeService.js';
 import { mergePushRecallPresentations, triggerRecallCorrelation } from '../../../../memory/recall-correlation-hook.js';
 import { drainCapturedTraces } from '../../../../prompt-hooks/PipelinePromptBuilder.js';
-// F-REVIEW ⑥: 消费派发层暂存的 review subject（producer: review-dispatch.dispatchPeerReview）
-import { takePendingReviewSubject } from '../../../../community/github/review-dispatch.js';
 import { getTraceStore } from '../../../../prompt-hooks/trace-bootstrap.js';
 // F237: Injection trace (v0 — fire-and-forget observability)
 import { buildTraceDetail, buildTraceSummary, collectTrace } from '../../../../prompt-hooks/trace-collector.js';
@@ -517,16 +517,18 @@ export async function* routeParallel(
           continuityBootstrap: Boolean(deps.invocationDeps.sessionChainStore && deps.invocationDeps.transcriptReader),
         },
       });
-      const sealedForCapacity = await sealBeforeInvocationIfNeeded({
-        snapshot: capacitySnapshot,
-        catId,
-        threadId,
-        userId,
-        sessionChainStore: deps.invocationDeps.sessionChainStore,
-        sessionSealer: deps.invocationDeps.sessionSealer,
-        policySnapshot: sessionPolicySnapshot,
-        clearProviderSession: () => deps.invocationDeps.sessionManager.delete(userId, catId, threadId),
-      });
+      const sealedForCapacity = options.strictSessionContinuation
+        ? false
+        : await sealBeforeInvocationIfNeeded({
+            snapshot: capacitySnapshot,
+            catId,
+            threadId,
+            userId,
+            sessionChainStore: deps.invocationDeps.sessionChainStore,
+            sessionSealer: deps.invocationDeps.sessionSealer,
+            policySnapshot: sessionPolicySnapshot,
+            clearProviderSession: () => deps.invocationDeps.sessionManager.delete(userId, catId, threadId),
+          });
       if (sealedForCapacity) capacitySnapshot = resolvedCapacitySnapshot;
       const hasNativeL0 = service.injectsL0Natively?.() ?? false;
       // Staging is injected in invoke-single-cat independently of staticIdentity
@@ -963,6 +965,7 @@ export async function* routeParallel(
       const catContextManifest = contextManifestByCat.get(catId);
       const catMemoryCalls = memoryCallsByCat.get(catId);
       return invokeSingleCat(deps.invocationDeps, {
+        ...(options.strictSessionContinuation ? { strictSessionContinuation: options.strictSessionContinuation } : {}),
         catId,
         service,
         capacitySnapshot,

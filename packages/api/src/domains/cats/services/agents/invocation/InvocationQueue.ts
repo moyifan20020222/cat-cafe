@@ -85,6 +85,8 @@ export interface QueueEntry {
   callerCatId?: string;
   /** Source invocation lineage. Parallel invocations of one cat must not coalesce with each other. */
   a2aParentInvocationId?: string;
+  /** Server-resolved source binding. Never derived from prompt text or accepted as a resume ID. */
+  strictSessionContinuation?: import('@cat-cafe/shared').StrictSessionContinuationRef;
   /** F134: sender identity for connector group chat messages (used for UI display) */
   senderMeta?: { id: string; name?: string };
   /** F175: queue-internal priority — urgent entries sort before normal in dequeue */
@@ -304,6 +306,7 @@ export class InvocationQueue {
       const existing = q.find(
         (entry) =>
           entry.idempotencyKey === input.idempotencyKey &&
+          JSON.stringify(entry.strictSessionContinuation) === JSON.stringify(input.strictSessionContinuation) &&
           (entry.status === 'queued' || (dedupeProcessing && entry.status === 'processing')),
       );
       if (existing) {
@@ -357,6 +360,7 @@ export class InvocationQueue {
       autoExecute: input.autoExecute ?? false,
       callerCatId: input.callerCatId,
       a2aParentInvocationId: input.a2aParentInvocationId,
+      ...(input.strictSessionContinuation ? { strictSessionContinuation: { ...input.strictSessionContinuation } } : {}),
       senderMeta: input.senderMeta,
       priority,
       sourceCategory: input.sourceCategory,
@@ -1087,6 +1091,7 @@ export class InvocationQueue {
   private static cloneEntry(entry: QueueEntry): QueueEntry {
     return {
       ...entry,
+      ...(entry.strictSessionContinuation ? { strictSessionContinuation: { ...entry.strictSessionContinuation } } : {}),
       targetCats: [...entry.targetCats],
       ...(entry.allTargetCats ? { allTargetCats: [...entry.allTargetCats] } : {}),
       ...(entry.authorIntentByCatId ? { authorIntentByCatId: structuredClone(entry.authorIntentByCatId) } : {}),
@@ -1895,6 +1900,7 @@ export class InvocationQueue {
     // adopts a scoped lookup. Omitted scopes preserve compatibility for legacy/non-invocation
     // callers, preferring a fresh entry whenever the lineage is known but does not match.
     const matches = (e: QueueEntry): boolean => {
+      if (e.strictSessionContinuation) return false;
       if (!(e.source === 'agent' && e.sourceCategory === 'a2a' && e.targetCats.includes(catId))) return false;
       if (callerCatId !== undefined && !(e.callerCatId !== undefined && e.callerCatId === callerCatId)) return false;
       if (
@@ -1950,7 +1956,7 @@ export class InvocationQueue {
     // 云端 codex R4 P1 (defense-in-depth): only A2A entries are mergeable. findInFlightAgentEntry
     // already scopes to sourceCategory 'a2a', but guard here too so a future caller passing a
     // continuation/other entryId can never splice a handoff into unrelated control-flow content.
-    if (!(e.source === 'agent' && e.sourceCategory === 'a2a')) return false;
+    if (e.strictSessionContinuation || !(e.source === 'agent' && e.sourceCategory === 'a2a')) return false;
     // Defense-in-depth source scope: a stale/wrong entryId from another caller or parallel
     // invocation can never splice content. Supplied scopes require a defined exact match; omitted
     // scopes stay off for legacy/non-invocation callers.
@@ -2251,6 +2257,7 @@ export class InvocationQueue {
     const candidates: QueueEntry[] = [];
     for (const e of q) {
       if (e.status !== 'queued') continue;
+      if (e.strictSessionContinuation) continue;
       if (e.sourceCategory !== 'a2a') continue;
       if (!e.targetCats.every((cat) => activeCatSet.has(cat))) continue;
       candidates.push(e);

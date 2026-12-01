@@ -25,6 +25,7 @@ import {
   type SealReason,
   type SessionPolicySnapshot,
   type SessionRecord,
+  type StrictSessionContinuationRef,
 } from '@cat-cafe/shared';
 import { context, SpanStatusCode, trace } from '@opentelemetry/api';
 import {
@@ -49,7 +50,6 @@ import {
   STATUS,
   TRIGGER,
 } from '../../../../../infrastructure/telemetry/genai-semconv.js';
-import { fingerprintPrompt } from '../../../../memory/EvalRunStore.js';
 import {
   activeInvocations,
   catInvocationCount,
@@ -86,6 +86,7 @@ import {
   memoryCueOpportunityId,
 } from '../../../../memory/cue/MemoryCueInvocationPromptService.js';
 import type { MemoryCueDeliveryReceipt } from '../../../../memory/cue/MemoryCuePlaneService.js';
+import { fingerprintPrompt } from '../../../../memory/EvalRunStore.js';
 import {
   AsrPersonMemoryOpportunityPromptService,
   type AsrPersonMemoryPresentationReceipt,
@@ -128,6 +129,7 @@ import {
 } from './invocation-capacity-snapshot.js';
 import { resolveManagedWorkInvocationBinding } from './managed-work-invocation-binding.js';
 import { resolveManagedSessionPolicySnapshot } from './session-policy-snapshot.js';
+import { assertStrictSessionContinuation } from './strict-session-continuation.js';
 
 const log = createModuleLogger('invoke');
 const tracer = trace.getTracer('cat-cafe-api', '0.1.0');
@@ -1011,6 +1013,8 @@ export interface InvocationParams {
   readonly executionKind?: TurnExecutionKind;
   /** Typed causal provenance used by history, relevance, and UI projections. */
   readonly executionCausal?: TurnExecutionCausalRefs;
+  /** Server-resolved historical target; revalidated under Session custody before launch. */
+  readonly strictSessionContinuation?: StrictSessionContinuationRef;
   /** Exact persisted message bodies exposed to this child invocation's prompt. */
   readonly promptMessageIds?: readonly string[];
   /**
@@ -1155,6 +1159,8 @@ export async function* invokeSingleCat(deps: InvocationDeps, params: InvocationP
   let turnExecutionFailureReason: string | undefined;
   let turnExecutionInterruptionReason: string | undefined;
   let turnExecutionCompletedSuccessfully = false;
+  let continuationExecutionFingerprint: string | undefined;
+  let observedManagedSessionId: string | undefined;
 
   // F153: Record cat invocation count with trigger type
   const triggerType = params.a2aTriggerMessageId ? 'mention' : params.parentInvocationId ? 'routing' : 'default';
@@ -1594,9 +1600,7 @@ export async function* invokeSingleCat(deps: InvocationDeps, params: InvocationP
               name: call.name,
               ms: call.ms,
               ok: call.ok,
-              ...(call.resultChars !== undefined && call.resultChars !== null
-                ? { resultChars: call.resultChars }
-                : {}),
+              ...(call.resultChars !== undefined && call.resultChars !== null ? { resultChars: call.resultChars } : {}),
               ...(call.hitCount !== undefined && call.hitCount !== null ? { hits: call.hitCount } : {}),
             })),
           );
@@ -1606,6 +1610,9 @@ export async function* invokeSingleCat(deps: InvocationDeps, params: InvocationP
       }
     }
 
+    if (params.strictSessionContinuation && (isBgCarrier || isCloudOnlyInvocation)) {
+      throw new Error('continuation_unavailable:carrier_not_supported');
+    }
     if (isCloudOnlyInvocation) {
       const sourceMessageId = params.a2aTriggerMessageId ?? params.executionCausal?.triggerMessageId;
       log.info(
@@ -1690,6 +1697,16 @@ export async function* invokeSingleCat(deps: InvocationDeps, params: InvocationP
       return;
     }
 
+    if (params.strictSessionContinuation) {
+      await assertStrictSessionContinuation({
+        expected: params.strictSessionContinuation,
+        userId,
+        threadId,
+        catId,
+        turnExecutionStore: deps.turnExecutionStore,
+        sessionChainStore: deps.sessionChainStore,
+      });
+    }
     let sessionId: string | undefined;
     try {
       sessionId = await preflightRace(sessionManager.get(userId, catId, threadId), 'sessionManager.get', signal);
@@ -1757,6 +1774,9 @@ export async function* invokeSingleCat(deps: InvocationDeps, params: InvocationP
             // only repeated restore failures indicate a toxic session.
             const MAX_CONSECUTIVE_FAILURES = 3;
             const isOverflow = (activeRec.consecutiveRestoreFailures ?? 0) >= MAX_CONSECUTIVE_FAILURES;
+            if (isOverflow && params.strictSessionContinuation) {
+              throw new Error('continuation_unavailable:restore_failure_limit');
+            }
             if (isOverflow && deps.sessionSealer) {
               let sealOk = false;
               try {
@@ -1799,6 +1819,17 @@ export async function* invokeSingleCat(deps: InvocationDeps, params: InvocationP
     // #1329: Session state is an unconditional managed-invocation substrate.
     // Create the logical node before provider launch; session_init only binds a
     // runtime ID onto this node and is no longer the creation gate.
+    if (params.strictSessionContinuation) {
+      if (isBgCarrier || isCloudOnlyInvocation) throw new Error('continuation_unavailable:carrier_not_supported');
+      await assertStrictSessionContinuation({
+        expected: params.strictSessionContinuation,
+        userId,
+        threadId,
+        catId,
+        turnExecutionStore: deps.turnExecutionStore,
+        sessionChainStore: deps.sessionChainStore,
+      });
+    }
     if (deps.sessionChainStore) {
       try {
         let logicalRecord = await preflightRace(
@@ -1921,6 +1952,19 @@ export async function* invokeSingleCat(deps: InvocationDeps, params: InvocationP
       yield custodyAbortMessage();
       didComplete = true; // F118 AC-C5: Abort early exit, not force-return
       return;
+    }
+
+    // Validate before getOrCreate can select a replacement logical node. Holding
+    // the conversation lock prevents another invocation from changing the target.
+    if (params.strictSessionContinuation) {
+      await assertStrictSessionContinuation({
+        expected: params.strictSessionContinuation,
+        userId,
+        threadId,
+        catId,
+        turnExecutionStore: deps.turnExecutionStore,
+        sessionChainStore: deps.sessionChainStore,
+      });
     }
 
     // The record selected before policy custody may have sealed while this
@@ -2484,6 +2528,37 @@ export async function* invokeSingleCat(deps: InvocationDeps, params: InvocationP
     const effectiveProviderName = resolvedOpenCodeModel?.providerName;
     const effectiveModel = resolvedOpenCodeModel?.model;
 
+    continuationExecutionFingerprint = createHash('sha256')
+      .update(
+        JSON.stringify({
+          catId,
+          provider: provider ?? 'unknown',
+          protocol: effectiveProtocol ?? 'unknown',
+          model: effectiveModel ?? defaultModel ?? 'unknown',
+          account: resolvedAccount
+            ? `${resolvedAccount.id}:${resolvedAccount.authType}:${resolvedAccount.baseUrl ?? ''}`
+            : (effectiveAccountRef ?? 'unknown'),
+          workspace:
+            'workspaceFingerprint' in sessionWorkspaceBinding
+              ? sessionWorkspaceBinding.workspaceFingerprint
+              : (workingDirectory ?? 'unknown'),
+        }),
+      )
+      .digest('hex');
+
+    if (params.strictSessionContinuation) {
+      await assertStrictSessionContinuation({
+        expected: params.strictSessionContinuation,
+        userId,
+        threadId,
+        catId,
+        turnExecutionStore: deps.turnExecutionStore,
+        sessionChainStore: deps.sessionChainStore,
+        ...(sessionId ? { runtimeSessionId: sessionId } : {}),
+        executionFingerprint: continuationExecutionFingerprint,
+      });
+    }
+
     if (provider === 'opencode') {
       log.debug(
         {
@@ -2701,6 +2776,7 @@ export async function* invokeSingleCat(deps: InvocationDeps, params: InvocationP
     }
 
     if (capacityBecameActionableAfterNativeBinding && invocationCapacitySnapshot) {
+      if (params.strictSessionContinuation) throw new Error('continuation_unavailable:capacity_rebind_required');
       await refreshInvocationPolicyExecution();
       const sealed = await sealBeforeInvocationIfNeeded({
         snapshot: invocationCapacitySnapshot,
@@ -3400,11 +3476,24 @@ export async function* invokeSingleCat(deps: InvocationDeps, params: InvocationP
       }
 
       if (msg.type === 'session_init' && msg.sessionId) {
+        if (params.strictSessionContinuation) {
+          await assertStrictSessionContinuation({
+            expected: params.strictSessionContinuation,
+            userId,
+            threadId,
+            catId,
+            turnExecutionStore: deps.turnExecutionStore,
+            sessionChainStore: deps.sessionChainStore,
+            runtimeSessionId: msg.sessionId,
+            executionFingerprint: continuationExecutionFingerprint,
+          });
+        }
         log.info(
           { cliSessionId: msg.sessionId, threadId, catId, userId, invocationId },
           'Session init: binding session',
         );
         let sessionRuntimeBindingAccepted = !deps.sessionChainStore;
+        let acceptedBindingRecord: SessionRecord | undefined;
 
         // F198 Phase C P1-1: register bg carrier daemon session for Hub observability.
         // Only fires when the provider is claude-bg; msg.sessionId is the daemon shortId.
@@ -3436,12 +3525,14 @@ export async function* invokeSingleCat(deps: InvocationDeps, params: InvocationP
                   msg.sessionId,
                 );
                 sessionRuntimeBindingAccepted = true;
+                acceptedBindingRecord = bound;
                 await deps.sessionChainStore.update(bound.id, {
                   ...(params.continuityCapsule ? { continuityCapsule: params.continuityCapsule } : {}),
                   updatedAt: Date.now(),
                 });
               } else {
                 sessionRuntimeBindingAccepted = true;
+                acceptedBindingRecord = bgRec;
                 if (params.continuityCapsule) {
                   await deps.sessionChainStore.update(bgRec.id, {
                     continuityCapsule: params.continuityCapsule,
@@ -3461,6 +3552,7 @@ export async function* invokeSingleCat(deps: InvocationDeps, params: InvocationP
                   ? logicalRec
                   : await requireManagedSessionRuntimeIdBinding(deps.sessionChainStore, logicalRec.id, msg.sessionId);
               sessionRuntimeBindingAccepted = true;
+              acceptedBindingRecord = newRec;
               invocationPolicyRecordId = newRec.id;
               await refreshInvocationPolicyExecution();
               if (params.continuityCapsule) {
@@ -3484,6 +3576,7 @@ export async function* invokeSingleCat(deps: InvocationDeps, params: InvocationP
                   msg.sessionId,
                 );
                 sessionRuntimeBindingAccepted = true;
+                acceptedBindingRecord = bound;
                 await deps.sessionChainStore.update(bound.id, {
                   ...sessionWorkspaceBinding,
                   ...(params.continuityCapsule ? { continuityCapsule: params.continuityCapsule } : {}),
@@ -3499,6 +3592,7 @@ export async function* invokeSingleCat(deps: InvocationDeps, params: InvocationP
                     msg.sessionId,
                   );
                   sessionRuntimeBindingAccepted = true;
+                  acceptedBindingRecord = bound;
                   await deps.sessionChainStore.update(bound.id, {
                     ...sessionWorkspaceBinding,
                     ...(params.continuityCapsule ? { continuityCapsule: params.continuityCapsule } : {}),
@@ -3641,6 +3735,7 @@ export async function* invokeSingleCat(deps: InvocationDeps, params: InvocationP
                       msg.sessionId,
                     );
                     sessionRuntimeBindingAccepted = true;
+                    acceptedBindingRecord = newRec;
                     invocationPolicyRecordId = newRec.id;
                     await refreshInvocationPolicyExecution();
                     if (inheritedFailures > 0) {
@@ -3659,6 +3754,7 @@ export async function* invokeSingleCat(deps: InvocationDeps, params: InvocationP
                 }
               } else {
                 sessionRuntimeBindingAccepted = true;
+                acceptedBindingRecord = existing;
                 if (params.continuityCapsule || hasSessionWorkspaceBinding) {
                   await deps.sessionChainStore.update(existing.id, {
                     ...sessionWorkspaceBinding,
@@ -3680,6 +3776,7 @@ export async function* invokeSingleCat(deps: InvocationDeps, params: InvocationP
                   ? logicalRec
                   : await requireManagedSessionRuntimeIdBinding(deps.sessionChainStore, logicalRec.id, msg.sessionId);
               sessionRuntimeBindingAccepted = true;
+              acceptedBindingRecord = newRec;
               invocationPolicyRecordId = newRec.id;
               await refreshInvocationPolicyExecution();
               if (params.continuityCapsule) {
@@ -3691,6 +3788,40 @@ export async function* invokeSingleCat(deps: InvocationDeps, params: InvocationP
           } catch (err) {
             if (err instanceof SessionRuntimeIdBindingConflictError) throw err;
             // Best-effort — don't break the invocation chain
+          }
+        }
+
+        if (params.strictSessionContinuation && (!sessionRuntimeBindingAccepted || !acceptedBindingRecord)) {
+          throw new Error('continuation_unavailable:session_init_binding_failed');
+        }
+        if (sessionRuntimeBindingAccepted && acceptedBindingRecord && deps.turnExecutionStore && ownsTurnExecution) {
+          observedManagedSessionId = acceptedBindingRecord.id;
+          try {
+            const recorded = await deps.turnExecutionStore.recordSessionBinding(invocationId, {
+              userId,
+              threadId,
+              catId,
+              binding: {
+                v: 1,
+                managedSessionId: acceptedBindingRecord.id,
+                runtimeSessionId: msg.sessionId,
+                observedAt: Date.now(),
+                ...(continuationExecutionFingerprint ? { executionFingerprint: continuationExecutionFingerprint } : {}),
+              },
+            });
+            if (
+              params.strictSessionContinuation &&
+              recorded.outcome !== 'appended' &&
+              recorded.outcome !== 'replayed'
+            ) {
+              throw new Error('continuation_unavailable:binding_persist_failed');
+            }
+          } catch (error) {
+            if (params.strictSessionContinuation) throw error;
+            log.warn(
+              { error, invocationId, managedSessionId: acceptedBindingRecord.id },
+              'Session binding provenance was not persisted',
+            );
           }
         }
 
@@ -3755,6 +3886,7 @@ export async function* invokeSingleCat(deps: InvocationDeps, params: InvocationP
             kind: 'session_started',
             sessionId: msg.sessionId,
             invocationId,
+            ...(observedManagedSessionId ? { managedSessionId: observedManagedSessionId } : {}),
             ...(sessionSeq !== undefined ? { sessionSeq } : {}),
           }),
           timestamp: Date.now(),
@@ -4148,7 +4280,7 @@ export async function* invokeSingleCat(deps: InvocationDeps, params: InvocationP
     const initialResumeSessionId = sessionId;
     const shouldTrackGeminiResumeFailures = catId === 'gemini' && Boolean(initialResumeSessionId);
     const resumeFailureCounts: Partial<Record<ResumeFailureKind, number>> = {};
-    const maxAttempts = 2;
+    const maxAttempts = params.strictSessionContinuation ? 1 : 2;
 
     // Universal debug log: capture everything needed to diagnose invocation issues.
     // This is provider-agnostic — every cat (Claude, Codex, Gemini, OpenCode, etc.)
@@ -4359,7 +4491,12 @@ export async function* invokeSingleCat(deps: InvocationDeps, params: InvocationP
         ) {
           if (msg.type === 'done') {
             // F215 AC-C1: Seal malformed session before fresh retry.
-            if (suppressedMalformedError && deps.sessionSealer && deps.sessionChainStore) {
+            if (
+              !params.strictSessionContinuation &&
+              suppressedMalformedError &&
+              deps.sessionSealer &&
+              deps.sessionChainStore
+            ) {
               try {
                 const activeRec = await deps.sessionChainStore.getActive(catId as CatId, threadId, userId);
                 if (activeRec) {

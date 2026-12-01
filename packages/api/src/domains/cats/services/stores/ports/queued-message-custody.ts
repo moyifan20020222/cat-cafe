@@ -4,6 +4,7 @@ import type {
   QueueReminderAttempt,
   QueueTargetAttempt,
   QueueTargetOutcome,
+  StrictSessionContinuationRef,
 } from '@cat-cafe/shared';
 import { normalizeOwnerAuthProvenance, type OwnerAuthProvenance } from '../../owner-auth-provenance.js';
 
@@ -50,6 +51,13 @@ export interface QueuedMessageCustody {
   revision: number;
   /** Immutable server-derived authentication fact. Missing only on legacy records. */
   ownerAuthProvenance?: OwnerAuthProvenance;
+  /** Immutable origin retained when an in-thread agent carrier is recovered. */
+  source?: 'user' | 'connector' | 'agent';
+  sourceCategory?: 'ci' | 'review' | 'conflict' | 'scheduled' | 'a2a' | 'continuation' | 'issue' | 'freshness';
+  callerCatId?: string;
+  a2aParentInvocationId?: string;
+  a2aTriggerMessageId?: string;
+  strictSessionContinuation?: StrictSessionContinuationRef;
   /** The message started this invocation; keep custody but suppress the work-period timeline dock. */
   receiptScope?: 'primary_trigger' | 'cross_thread_delivery';
   /** F264: per-target author-declared work disposition. Missing legacy records mean next_work. */
@@ -147,6 +155,20 @@ function assertCustodyIdentity(custody: QueuedMessageCustody): void {
     custody.receiptScope !== 'cross_thread_delivery'
   ) {
     throw new Error(`invalid queue custody receipt scope: ${String(custody.receiptScope)}`);
+  }
+  if (custody.strictSessionContinuation) {
+    const continuation = custody.strictSessionContinuation;
+    if (
+      custody.source !== 'agent' ||
+      custody.sourceCategory !== 'a2a' ||
+      custody.allTargetCats.length !== 1 ||
+      !continuation.sourceInvocationId ||
+      !continuation.catId ||
+      !continuation.managedSessionId ||
+      !continuation.runtimeSessionId ||
+      !/^[a-f0-9]{64}$/.test(continuation.executionFingerprint)
+    )
+      throw new Error('invalid strict session continuation queue custody');
   }
   const carriers = custody.carrierByTargetCatId;
   if (custody.receiptScope === 'cross_thread_delivery' && !carriers) {
@@ -798,6 +820,17 @@ export function assertQueueCustodyTransition(current: QueuedMessageCustody, inpu
   if (input.next.ownerAuthProvenance !== current.ownerAuthProvenance) {
     throw new Error('queue custody ownerAuthProvenance is immutable');
   }
+  if (
+    JSON.stringify(input.next.strictSessionContinuation) !== JSON.stringify(current.strictSessionContinuation) ||
+    (current.source !== undefined && input.next.source !== current.source) ||
+    (current.sourceCategory !== undefined && input.next.sourceCategory !== current.sourceCategory) ||
+    (current.callerCatId !== undefined && input.next.callerCatId !== current.callerCatId) ||
+    (current.a2aParentInvocationId !== undefined &&
+      input.next.a2aParentInvocationId !== current.a2aParentInvocationId) ||
+    (current.a2aTriggerMessageId !== undefined && input.next.a2aTriggerMessageId !== current.a2aTriggerMessageId)
+  ) {
+    throw new Error('Queue origin and strict continuation metadata are immutable');
+  }
   if (input.next.version !== current.version) throw new Error('queue custody version is immutable');
   if (input.next.createdAt !== current.createdAt) throw new Error('queue custody createdAt is immutable');
   if (input.next.intent !== current.intent) throw new Error('queue custody intent is immutable');
@@ -860,6 +893,9 @@ export function cloneQueuedMessageCustody(custody: QueuedMessageCustody): Queued
     ...(custody.bodyExposures ? { bodyExposures: custody.bodyExposures.map((exposure) => ({ ...exposure })) } : {}),
     ...(custody.targetAttempts ? { targetAttempts: custody.targetAttempts.map((attempt) => ({ ...attempt })) } : {}),
     ...(custody.carrierByTargetCatId ? { carrierByTargetCatId: structuredClone(custody.carrierByTargetCatId) } : {}),
+    ...(custody.strictSessionContinuation
+      ? { strictSessionContinuation: { ...custody.strictSessionContinuation } }
+      : {}),
     ...(custody.carrierStateByTargetCatId
       ? { carrierStateByTargetCatId: structuredClone(custody.carrierStateByTargetCatId) }
       : {}),

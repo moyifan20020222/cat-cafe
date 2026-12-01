@@ -807,7 +807,8 @@ export interface CallbackRoutesOptions {
         entryId: string,
         status: 'succeeded' | 'failed' | 'canceled' | 'canceled_by_user',
         responseText: string,
-      ) => void,
+        metadata?: { executions: import('@cat-cafe/shared').MultiMentionWorkerExecutionRef[] },
+      ) => void | Promise<void>,
     ): void;
     unregisterEntryCompleteHook(entryId: string): void;
     resolvePromptMessageCustodyWakes?(input: {
@@ -5494,6 +5495,7 @@ export const callbacksRoutes: FastifyPluginAsync<CallbackRoutesOptions> = async 
       invocationRecordStore,
       ...(invocationTracker ? { invocationTracker } : {}),
       ...(opts.turnExecutionStore ? { turnExecutionStore: opts.turnExecutionStore } : {}),
+      ...(opts.sessionChainStore ? { sessionChainStore: opts.sessionChainStore } : {}),
       // F254 AC-A6: pass deliveryCursorStore for freshness gate on multi_mention
       ...(deliveryCursorStore ? { deliveryCursorStore } : {}),
       // F254 AC-A7: pass event log for recording held/forward decisions (P1 fix gpt52 R1)

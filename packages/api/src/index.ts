@@ -377,6 +377,7 @@ import {
   workspaceRoutes,
   worldRoutes,
 } from './routes/index.js';
+import { knowledgeCurationRoutes } from './routes/knowledge-curation.js';
 import { knowledgeFeedRoutes } from './routes/knowledge-feed.js';
 import { marketplaceRoutes } from './routes/marketplace.js';
 import { registerPersonMemoryDecisionRoutes } from './routes/person-memory-decision-routes.js';
@@ -5044,6 +5045,15 @@ async function main(): Promise<void> {
     materializationService: memoryServices.materializationService,
     catalog: memoryServices.catalog,
     collectionStores: memoryServices.collectionStores,
+  });
+
+  // Knowledge curation is a read/prepare surface. It never materializes or
+  // enables executable memory rules; the resulting prompt continues through
+  // the existing Thread/Message execution path.
+  await knowledgeCurationRoutes(app, {
+    markerQueue: memoryServices.markerQueue,
+    db: memoryServices.store.getDb(),
+    catalog: memoryServices.catalog,
   });
 
   // F186: Library catalog API (Phase D: includes external collections + dataDir for register endpoint)

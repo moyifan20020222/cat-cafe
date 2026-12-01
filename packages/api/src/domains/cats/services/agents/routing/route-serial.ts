@@ -110,6 +110,8 @@ import {
   buildCrossThreadNoObligationWake,
   turnCustodyWakeSourceCategory,
 } from '../../../../ball-custody/turn-custody-wake-provenance.js';
+// F-REVIEW ⑥: 消费派发层暂存的 review subject（producer: review-dispatch.dispatchPeerReview）
+import { takePendingReviewSubject } from '../../../../community/github/review-dispatch.js';
 import { conciergeContextForCat, prepareConciergeContext } from '../../../../concierge/ConciergeRoutingInterceptor.js';
 import {
   buildConciergeActions,
@@ -135,8 +137,6 @@ import type { PushRecallPresentation } from '../../../../memory/f200-types.js';
 import type { PreparedProactiveMemoryNudge } from '../../../../memory/ProactiveMemoryNudgeService.js';
 import { mergePushRecallPresentations, triggerRecallCorrelation } from '../../../../memory/recall-correlation-hook.js';
 import { drainCapturedTraces } from '../../../../prompt-hooks/PipelinePromptBuilder.js';
-// F-REVIEW ⑥: 消费派发层暂存的 review subject（producer: review-dispatch.dispatchPeerReview）
-import { takePendingReviewSubject } from '../../../../community/github/review-dispatch.js';
 import { getTraceStore } from '../../../../prompt-hooks/trace-bootstrap.js';
 // F237: Injection trace (v0 — fire-and-forget observability)
 import { buildTraceDetail, buildTraceSummary, collectTrace } from '../../../../prompt-hooks/trace-collector.js';
@@ -1057,16 +1057,18 @@ export async function* routeSerial(
           continuityBootstrap: Boolean(deps.invocationDeps.sessionChainStore && deps.invocationDeps.transcriptReader),
         },
       });
-      const sealedForCapacity = await sealBeforeInvocationIfNeeded({
-        snapshot: capacitySnapshot,
-        catId,
-        threadId,
-        userId,
-        sessionChainStore: deps.invocationDeps.sessionChainStore,
-        sessionSealer: deps.invocationDeps.sessionSealer,
-        policySnapshot: sessionPolicySnapshot,
-        clearProviderSession: () => deps.invocationDeps.sessionManager.delete(userId, catId, threadId),
-      });
+      const sealedForCapacity = options.strictSessionContinuation
+        ? false
+        : await sealBeforeInvocationIfNeeded({
+            snapshot: capacitySnapshot,
+            catId,
+            threadId,
+            userId,
+            sessionChainStore: deps.invocationDeps.sessionChainStore,
+            sessionSealer: deps.invocationDeps.sessionSealer,
+            policySnapshot: sessionPolicySnapshot,
+            clearProviderSession: () => deps.invocationDeps.sessionManager.delete(userId, catId, threadId),
+          });
       if (sealedForCapacity) capacitySnapshot = resolvedCapacitySnapshot;
       const declaredTurnCustodyWake =
         options.turnCustodyWakeForCat?.(catId) ??
@@ -2022,6 +2024,7 @@ export async function* routeSerial(
           : projectedMsg;
       };
       for await (const msg of invokeSingleCat(deps.invocationDeps, {
+        ...(options.strictSessionContinuation ? { strictSessionContinuation: options.strictSessionContinuation } : {}),
         catId,
         service,
         capacitySnapshot,
@@ -2752,6 +2755,13 @@ export async function* routeSerial(
           if (adoptedStructuredDispositionBlocked) {
             stopGateRemedialAttempted = true;
             structuredDispositionMissingCode = 'managed_hold_disposition_missing';
+            await appendStopGateFailureNotice();
+            return;
+          }
+
+          if (options.strictSessionContinuation) {
+            stopGateRemedialAttempted = true;
+            structuredDispositionMissingCode = 'strict_session_continuation_refuses_remedial_session';
             await appendStopGateFailureNotice();
             return;
           }

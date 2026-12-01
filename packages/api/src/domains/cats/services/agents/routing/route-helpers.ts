@@ -225,6 +225,7 @@ export function mergePersistedPromptMessages(
 
 /** Common options for both strategies */
 export interface RouteOptions {
+  strictSessionContinuation?: import('@cat-cafe/shared').StrictSessionContinuationRef;
   /** Authentication-grade owner provenance propagated unchanged to every child invocation. */
   ownerAuthProvenance?: OwnerAuthProvenance;
   /** F281 Phase C: explicit first-party ingress provenance; omitted legacy callers fail closed. */
@@ -1976,13 +1977,7 @@ async function assembleSmartWindowContext(
 
   const totalTokens = () =>
     estimateTokens(
-      [
-        finalThreadMemoryText,
-        finalTombstoneText,
-        ...finalAnchorLines,
-        finalRecallPointerText,
-        ...finalBurstLines,
-      ]
+      [finalThreadMemoryText, finalTombstoneText, ...finalAnchorLines, finalRecallPointerText, ...finalBurstLines]
         .filter(Boolean)
         .join('\n'),
     );

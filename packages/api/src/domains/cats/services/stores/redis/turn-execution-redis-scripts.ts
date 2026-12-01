@@ -37,3 +37,26 @@ redis.call('HSET', KEYS[1],
 redis.call('SREM', KEYS[2], ARGV[4])
 return 1
 `;
+
+/** Provenance append is separate from immutable admission identity and terminal state. */
+export const RECORD_TURN_EXECUTION_SESSION_BINDING_LUA = `
+local current = redis.call('HGET', KEYS[1], 'status')
+if not current then return -1 end
+if redis.call('HGET', KEYS[1], 'userId') ~= ARGV[1]
+  or redis.call('HGET', KEYS[1], 'threadId') ~= ARGV[2]
+  or redis.call('HGET', KEYS[1], 'catId') ~= ARGV[3] then return -2 end
+local raw = redis.call('HGET', KEYS[1], 'sessionBindings')
+local bindings = {}
+if raw and raw ~= '' then bindings = cjson.decode(raw) end
+local incoming = cjson.decode(ARGV[4])
+for _, binding in ipairs(bindings) do
+  if binding.managedSessionId == incoming.managedSessionId
+    and binding.runtimeSessionId == incoming.runtimeSessionId
+    and binding.executionFingerprint == incoming.executionFingerprint then return 2 end
+end
+if current ~= 'running' then return 0 end
+if incoming.observedAt < tonumber(redis.call('HGET', KEYS[1], 'startedAt')) then return -3 end
+table.insert(bindings, incoming)
+redis.call('HSET', KEYS[1], 'sessionBindings', cjson.encode(bindings))
+return 1
+`;

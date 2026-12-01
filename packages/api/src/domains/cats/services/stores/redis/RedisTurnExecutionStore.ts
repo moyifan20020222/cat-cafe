@@ -1,12 +1,15 @@
 import type { RedisClient } from '@cat-cafe/shared/utils';
 import {
   assertCreateTurnExecutionInput,
+  assertTurnExecutionSessionBinding,
   assertTurnExecutionTerminalInput,
   type CreateTurnExecutionInput,
   type CreateTurnExecutionResult,
   cloneTurnExecutionRecord,
   type InterruptRunningTurnExecutionsInput,
   type ITurnExecutionStore,
+  type RecordTurnExecutionSessionBindingInput,
+  type RecordTurnExecutionSessionBindingResult,
   serializeTurnExecutionIdentity,
   type TransitionTurnExecutionResult,
   type TurnExecutionRecord,
@@ -15,7 +18,11 @@ import {
 import { TurnExecutionKeys } from '../redis-keys/turn-execution-keys.js';
 import { readAuthoritativeHash } from './redis-pipeline-reply.js';
 import { hydrateTurnExecution, type RedisTurnExecutionHash, sortTurnExecutions } from './turn-execution-redis-codec.js';
-import { CREATE_TURN_EXECUTION_LUA, TERMINALIZE_TURN_EXECUTION_LUA } from './turn-execution-redis-scripts.js';
+import {
+  CREATE_TURN_EXECUTION_LUA,
+  RECORD_TURN_EXECUTION_SESSION_BINDING_LUA,
+  TERMINALIZE_TURN_EXECUTION_LUA,
+} from './turn-execution-redis-scripts.js';
 
 export class RedisTurnExecutionStore implements ITurnExecutionStore {
   constructor(private readonly redis: RedisClient) {}
@@ -54,6 +61,30 @@ export class RedisTurnExecutionStore implements ITurnExecutionStore {
     const record = hydrateTurnExecution(data);
     if (!record) throw new Error(`corrupt turn execution record: ${invocationId}`);
     return cloneTurnExecutionRecord(record);
+  }
+
+  async recordSessionBinding(
+    invocationId: string,
+    input: RecordTurnExecutionSessionBindingInput,
+  ): Promise<RecordTurnExecutionSessionBindingResult> {
+    assertTurnExecutionSessionBinding(input.binding);
+    const result = Number(
+      await this.redis.eval(
+        RECORD_TURN_EXECUTION_SESSION_BINDING_LUA,
+        1,
+        TurnExecutionKeys.record(invocationId),
+        input.userId,
+        input.threadId,
+        input.catId,
+        JSON.stringify(input.binding),
+      ),
+    );
+    if (result === -1) return { outcome: 'not_found', record: null };
+    if (result === -2) return { outcome: 'scope_mismatch', record: null };
+    if (result === -3) throw new Error('binding cannot precede execution');
+    const record = await this.get(invocationId);
+    if (!record) throw new Error(`turn execution binding lost record ${invocationId}`);
+    return { outcome: result === 1 ? 'appended' : result === 2 ? 'replayed' : 'already_terminal', record };
   }
 
   async listByParent(parentInvocationId: string): Promise<TurnExecutionRecord[]> {

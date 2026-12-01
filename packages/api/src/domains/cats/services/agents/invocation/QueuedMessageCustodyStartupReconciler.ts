@@ -685,7 +685,14 @@ export class QueuedMessageCustodyStartupReconciler {
       content: messages.map((message) => message.content).join('\n'),
       messageId: primary.id,
       mergedMessageIds: messages.slice(1).map((message) => message.id),
-      source: waitContinuationCarrier ? 'connector' : 'user',
+      source: custody.source ?? (waitContinuationCarrier ? 'connector' : 'user'),
+      ...(custody.sourceCategory ? { sourceCategory: custody.sourceCategory } : {}),
+      ...(custody.callerCatId ? { callerCatId: custody.callerCatId } : {}),
+      ...(custody.a2aParentInvocationId ? { a2aParentInvocationId: custody.a2aParentInvocationId } : {}),
+      ...(custody.a2aTriggerMessageId ? { a2aTriggerMessageId: custody.a2aTriggerMessageId } : {}),
+      ...(custody.strictSessionContinuation
+        ? { strictSessionContinuation: { ...custody.strictSessionContinuation } }
+        : {}),
       ...(waitContinuationCarrier ? { waitContinuationCarrier } : {}),
       targetCats: pendingTargets,
       allTargetCats: allTargets,

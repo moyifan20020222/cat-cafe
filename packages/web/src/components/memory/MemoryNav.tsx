@@ -2,6 +2,7 @@ import Link from 'next/link';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useChatStore } from '@/stores/chatStore';
 import { apiFetch } from '@/utils/api-client';
+import { useKnowledgeCurationCandidates } from '../workspace/useKnowledgeCurationCandidates';
 import { getActionItems, type HealthReportData } from './HealthReport';
 
 export type MemoryTab = 'feed' | 'search' | 'status' | 'health' | 'catalog' | 'graph';
@@ -92,8 +93,10 @@ export function MemoryNav({ active, initialReferrerThread = null }: MemoryNavPro
   const referrerThread = useReferrerThread(initialReferrerThread);
   const fromSuffix = referrerThread ? `?from=${encodeURIComponent(referrerThread)}` : '';
   const healthIssueCount = useHealthBadgeCount();
+  const { data: curationData, error: curationError } = useKnowledgeCurationCandidates();
+  const curationCount = curationError ? 0 : (curationData?.pendingCount ?? 0);
 
-  const badges = useMemo(() => (healthIssueCount > 0 ? { health: healthIssueCount } : undefined), [healthIssueCount]);
+  const badges = useMemo(() => ({ health: healthIssueCount, feed: curationCount }), [healthIssueCount, curationCount]);
   const items = useMemo(() => buildMemoryTabItems(fromSuffix, badges), [fromSuffix, badges]);
 
   return (
@@ -112,9 +115,19 @@ export function MemoryNav({ active, initialReferrerThread = null }: MemoryNavPro
             }`}
           >
             {item.label}
+            {item.id === 'feed' && curationError && (
+              <span
+                data-testid="feed-badge-unknown"
+                title="待整理资料数量暂时无法确认"
+                className="ml-1 text-micro text-cafe-muted"
+              >
+                ?
+              </span>
+            )}
             {item.badge != null && item.badge > 0 && (
               <span
-                data-testid="health-badge"
+                data-testid={`${item.id}-badge`}
+                title={item.id === 'feed' ? `${item.badge} 条待整理资料` : undefined}
                 className="ml-1 inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[var(--semantic-warning)] px-1 text-micro font-bold leading-none text-[var(--cafe-surface)]"
               >
                 {item.badge > 99 ? '99+' : item.badge}

@@ -1,12 +1,16 @@
 import {
   assertCreateTurnExecutionInput,
+  assertTurnExecutionSessionBinding,
   assertTurnExecutionTerminalInput,
   type CreateTurnExecutionInput,
   type CreateTurnExecutionResult,
   cloneTurnExecutionRecord,
   type InterruptRunningTurnExecutionsInput,
   type ITurnExecutionStore,
+  type RecordTurnExecutionSessionBindingInput,
+  type RecordTurnExecutionSessionBindingResult,
   sameTurnExecutionIdentity,
+  sameTurnExecutionSessionBinding,
   type TransitionTurnExecutionResult,
   type TurnExecutionRecord,
   type TurnExecutionTerminalInput,
@@ -43,6 +47,26 @@ export class InMemoryTurnExecutionStore implements ITurnExecutionStore {
   get(invocationId: string): TurnExecutionRecord | null {
     const record = this.records.get(invocationId);
     return record ? cloneTurnExecutionRecord(record) : null;
+  }
+
+  recordSessionBinding(
+    invocationId: string,
+    input: RecordTurnExecutionSessionBindingInput,
+  ): RecordTurnExecutionSessionBindingResult {
+    assertTurnExecutionSessionBinding(input.binding);
+    const record = this.records.get(invocationId);
+    if (!record) return { outcome: 'not_found', record: null };
+    if (record.userId !== input.userId || record.threadId !== input.threadId || record.catId !== input.catId) {
+      return { outcome: 'scope_mismatch', record: null };
+    }
+    if (record.sessionBindings?.some((binding) => sameTurnExecutionSessionBinding(binding, input.binding))) {
+      return { outcome: 'replayed', record: cloneTurnExecutionRecord(record) };
+    }
+    if (record.status !== 'running') return { outcome: 'already_terminal', record: cloneTurnExecutionRecord(record) };
+    if (input.binding.observedAt < record.startedAt) throw new Error('binding cannot precede execution');
+    record.sessionBindings ??= [];
+    record.sessionBindings.push({ ...input.binding });
+    return { outcome: 'appended', record: cloneTurnExecutionRecord(record) };
   }
 
   listByParent(parentInvocationId: string): TurnExecutionRecord[] {

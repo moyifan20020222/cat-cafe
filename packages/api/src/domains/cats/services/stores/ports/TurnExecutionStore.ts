@@ -2,11 +2,14 @@ import type {
   CreateTurnExecutionInput,
   CreateTurnExecutionResult,
   InterruptRunningTurnExecutionsInput,
+  RecordTurnExecutionSessionBindingInput,
+  RecordTurnExecutionSessionBindingResult,
   TransitionTurnExecutionResult,
   TurnExecutionCausalRefs,
   TurnExecutionKind,
   TurnExecutionMessageProjection,
   TurnExecutionRecord,
+  TurnExecutionSessionBinding,
   TurnExecutionStatus,
   TurnExecutionTerminalInput,
   TurnExecutionTerminalStatus,
@@ -16,11 +19,14 @@ export type {
   CreateTurnExecutionInput,
   CreateTurnExecutionResult,
   InterruptRunningTurnExecutionsInput,
+  RecordTurnExecutionSessionBindingInput,
+  RecordTurnExecutionSessionBindingResult,
   TransitionTurnExecutionResult,
   TurnExecutionCausalRefs,
   TurnExecutionKind,
   TurnExecutionMessageProjection,
   TurnExecutionRecord,
+  TurnExecutionSessionBinding,
   TurnExecutionStatus,
   TurnExecutionTerminalInput,
   TurnExecutionTerminalStatus,
@@ -37,6 +43,10 @@ export function projectTurnExecutionMessage(record: TurnExecutionRecord): TurnEx
 export interface ITurnExecutionStore {
   createRunning(input: CreateTurnExecutionInput): CreateTurnExecutionResult | Promise<CreateTurnExecutionResult>;
   get(invocationId: string): TurnExecutionRecord | null | Promise<TurnExecutionRecord | null>;
+  recordSessionBinding(
+    invocationId: string,
+    input: RecordTurnExecutionSessionBindingInput,
+  ): RecordTurnExecutionSessionBindingResult | Promise<RecordTurnExecutionSessionBindingResult>;
   listByParent(parentInvocationId: string): TurnExecutionRecord[] | Promise<TurnExecutionRecord[]>;
   /**
    * F297 (PR #3748 R3 P1-2): user-scoped running-child enumerator — **owner truth**.
@@ -56,12 +66,7 @@ export interface ITurnExecutionStore {
   ): TurnExecutionRecord[] | Promise<TurnExecutionRecord[]>;
 }
 
-const EXECUTION_KINDS = new Set<TurnExecutionKind>([
-  'ordinary',
-  'routing_guard',
-  'freshness_supplement',
-  'sub_agent',
-]);
+const EXECUTION_KINDS = new Set<TurnExecutionKind>(['ordinary', 'routing_guard', 'freshness_supplement', 'sub_agent']);
 const TERMINAL_STATUSES = new Set<TurnExecutionTerminalStatus>(['succeeded', 'failed', 'canceled', 'interrupted']);
 
 function assertNonEmpty(value: string, field: string): void {
@@ -133,7 +138,29 @@ export function cloneTurnExecutionRecord(record: TurnExecutionRecord): TurnExecu
     status: record.status,
     ...(record.endedAt !== undefined ? { endedAt: record.endedAt } : {}),
     ...(record.terminalReason !== undefined ? { terminalReason: record.terminalReason } : {}),
+    ...(record.sessionBindings ? { sessionBindings: record.sessionBindings.map((binding) => ({ ...binding })) } : {}),
   };
+}
+
+export function assertTurnExecutionSessionBinding(binding: TurnExecutionSessionBinding): void {
+  if (binding.v !== 1) throw new Error('invalid session binding version');
+  assertNonEmpty(binding.managedSessionId, 'managedSessionId');
+  assertNonEmpty(binding.runtimeSessionId, 'runtimeSessionId');
+  assertTimestamp(binding.observedAt, 'observedAt');
+  if (binding.executionFingerprint !== undefined && !/^[a-f0-9]{64}$/.test(binding.executionFingerprint)) {
+    throw new Error('invalid executionFingerprint');
+  }
+}
+
+export function sameTurnExecutionSessionBinding(
+  left: TurnExecutionSessionBinding,
+  right: TurnExecutionSessionBinding,
+): boolean {
+  return (
+    left.managedSessionId === right.managedSessionId &&
+    left.runtimeSessionId === right.runtimeSessionId &&
+    left.executionFingerprint === right.executionFingerprint
+  );
 }
 
 function canonicalCausalRefs(causal: TurnExecutionCausalRefs | undefined): TurnExecutionCausalRefs {

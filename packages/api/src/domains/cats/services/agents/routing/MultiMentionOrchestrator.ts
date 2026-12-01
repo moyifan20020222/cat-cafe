@@ -7,15 +7,18 @@ import {
   MULTI_MENTION_TERMINAL_STATES,
   type MultiMentionRequest,
   type MultiMentionResponse,
+  type MultiMentionResponseStatus,
   type MultiMentionResult,
   type MultiMentionStatus,
   type MultiMentionTriggerType,
+  type MultiMentionWorkerExecutionRef,
 } from '@cat-cafe/shared';
 import { isValidTransition } from './multi-mention-state-machine.js';
 
 // ── Create params ────────────────────────────────────────────────────
 export interface MultiMentionCreateParams {
   threadId: string;
+  ownerUserId?: string;
   initiator: CatId;
   callbackTo: CatId;
   targets: CatId[];
@@ -73,6 +76,7 @@ export class MultiMentionOrchestrator {
     const request: MultiMentionRequest = {
       id: randomUUID(),
       threadId: params.threadId,
+      ...(params.ownerUserId ? { ownerUserId: params.ownerUserId } : {}),
       initiator: params.initiator,
       callbackTo: params.callbackTo,
       targets: [...params.targets],
@@ -100,7 +104,16 @@ export class MultiMentionOrchestrator {
     this.transition(requestId, 'running');
   }
 
-  recordResponse(requestId: string, catId: CatId, content: string): MultiMentionStatus {
+  recordResponse(
+    requestId: string,
+    catId: CatId,
+    content: string,
+    metadata?: {
+      status?: MultiMentionResponseStatus;
+      executions?: readonly MultiMentionWorkerExecutionRef[];
+      continuation?: MultiMentionResponse['continuation'];
+    },
+  ): MultiMentionStatus {
     const entry = this.entries.get(requestId);
     if (!entry) throw new Error(`Multi-mention request not found: ${requestId}`);
 
@@ -123,7 +136,18 @@ export class MultiMentionOrchestrator {
       catId,
       content,
       timestamp: Date.now(),
-      status: 'received',
+      status: metadata?.status ?? 'received',
+      ...(metadata?.executions
+        ? {
+            executions: metadata.executions.map((execution) => ({
+              ...execution,
+              ...(execution.sessionBindings
+                ? { sessionBindings: execution.sessionBindings.map((binding) => ({ ...binding })) }
+                : {}),
+            })),
+          }
+        : {}),
+      ...(metadata?.continuation ? { continuation: { ...metadata.continuation } } : {}),
     });
 
     // Check completion

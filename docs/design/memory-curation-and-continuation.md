@@ -7,7 +7,9 @@ status: proposal
 
 # 从知识动态发起记忆整理，并可靠续接原任务
 
-本文承接 [Horon 对比与复用](../../feature-discussions/2026-12-01-horon-deep-dive/comparison-and-adoption.md) 和 [Agent 协作边界](agent-collaboration-boundaries.md)。目标是让用户在现有知识库看到值得整理的资料，直接委托 Agent 产出可复用做法；任务缺信息时，由负责人取得补充后准确继续。本文是待实现方案，源码核验截至 2026-12-01，不代表入口、提醒、任务绑定或恢复机制已经上线。
+本文承接 [Horon 对比与复用](../../feature-discussions/2026-12-01-horon-deep-dive/comparison-and-adoption.md) 和 [Agent 协作边界](agent-collaboration-boundaries.md)。目标是让用户在现有知识库看到值得整理的资料，直接委托 Agent 产出可复用做法；任务缺信息时，由负责人取得补充后准确继续。本文保留完整产品方案；当前实现范围以 [实施计划](../../feature-specs/2026-12-01-memory-curation-continuation.md) 和 [验证记录](../../feature-specs/2026-12-01-memory-curation-continuation.verify.md) 为准，不能把下文的目标交互当作全部已上线。
+
+本轮落实知识动态中的 Marker 待整理入口：展示有权限的候选、推荐原因和来源，支持按来源版本稍后提醒、忽略和恢复，委托用户选择的可用 Agent 在新 Thread 中生成草稿。来源在提交前重新授权并核验版本；已有 Thread 的选择、错误自动聚类、任务结束弹卡、草稿自动写回和任意交互问题的持久恢复不在这次入口中。执行进度、补充问题和结果沿既有 Thread 查看。草稿不自动入库或启用 Guard/工作流。
 
 ## 用户如何使用
 
@@ -121,6 +123,10 @@ flowchart TD
 | 可变续接目标 | 该子任务当前允许的 managed Session、绑定版本、provider/carrier、profile/account namespace、工作区身份及实际运行会话 |
 | 补充与重试 | question/answer、上次结果、新输入、此前终态、本次尝试号与幂等键 |
 | 实际结果 | 新 queue entry / invocation、实际 Session、续接证据、降级原因、结果回流收件人 |
+
+本轮已落地其中一个有界入口：multi-mention 请求可带 `continueFrom: { requestId, invocationId }`，字段只定位先前结果，不包含用户提供的 Session ID。服务端通过当前 callback 身份核验请求的用户、Thread、直接调用者、目标 Agent、终态与 child invocation，再从 TurnExecution 和 SessionChain 读取真实 managed/runtime Session 绑定及运行环境指纹。续接上下文带原问题、前次结果和新问题，作为新的单目标 queue/message/invocation；队列 custody 保留来源，真正运行前在现有 Session 锁内再次核验。
+
+因此当前支持范围是“同一个活跃 managed/runtime Session 仍可验证时，继续单个 multi-mention worker”。绑定变化、会话封存、来源缺失、provider 环境变化、队列/Custody 不可用时明确拒绝；不重活已封存 Session，不静默改投新活动会话，不把 action 接班混入普通续接。multi-mention request/response 当前仍是进程内对象，服务重启后不能保证从 requestId 恢复；一般交互提问也还没有稳定 question handle。实际 CLI Session 绑定可以证实逻辑会话与 runtime ID，不能据此宣称 provider 原生上下文连续性，后者仍标为 unknown。
 
 `sourceSessionRef` 定位当时发生的事实，保持原样；`continuationTarget` 表达当前可续接的执行目标，只有服务端核验后才可更新。不能把来源中的历史 CLI ID 直接当作续接命令，也不能用 capsule 或文本声称目标仍然活跃。
 

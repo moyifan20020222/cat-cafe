@@ -1998,6 +1998,19 @@ export async function handleUpdateWorkflow(input: {
 // ============ Multi-Mention (F086) ============
 
 export const multiMentionInputSchema = {
+  continueFrom: z
+    .object({
+      requestId: z.string().min(1).max(200),
+      invocationId: z.string().min(1).max(200),
+    })
+    .strict()
+    .optional()
+    .describe(
+      'Continue one prior multi-mention worker execution using its returned requestId + invocationId. ' +
+        'Requires exactly one original worker target and a fresh idempotencyKey; action metadata is not supported. ' +
+        'The server checks ownership and the original active managed/runtime Session again before CLI launch. ' +
+        'Changed or unverifiable targets are refused; this never restores sealed Sessions and does not prove native continuity.',
+    ),
   targets: z
     .array(z.string().min(1))
     .min(1)
@@ -2083,6 +2096,7 @@ function validateMultiMentionAction(
 }
 
 export async function handleMultiMention(input: {
+  continueFrom?: { requestId: string; invocationId: string } | undefined;
   targets: string[];
   question: string;
   callbackTo: string;
@@ -2105,6 +2119,11 @@ export async function handleMultiMention(input: {
   }
   const actionError = validateMultiMentionAction(input.action, input.idempotencyKey, input.targets.length);
   if (actionError) return errorResult(actionError);
+  if (input.continueFrom && (input.action || input.targets.length !== 1 || !input.idempotencyKey)) {
+    return errorResult(
+      'continueFrom requires one target + idempotencyKey and cannot be combined with action metadata.',
+    );
+  }
 
   return callbackPost(
     '/api/callbacks/multi-mention',
@@ -2119,6 +2138,7 @@ export async function handleMultiMention(input: {
       ...(input.overrideReason ? { overrideReason: input.overrideReason } : {}),
       ...(input.triggerType ? { triggerType: input.triggerType } : {}),
       ...(input.action ? { action: input.action } : {}),
+      ...(input.continueFrom ? { continueFrom: input.continueFrom } : {}),
     },
     agentKeyOptions(input),
   );
@@ -2956,11 +2976,7 @@ export const spawnTempAgentInputSchema = {
     .min(1)
     .max(8000)
     .describe('The complete brief handed to the temporary sub-agent. This is all the sub-agent knows.'),
-  targetCatId: z
-    .string()
-    .min(1)
-    .optional()
-    .describe('Which cat the sub-agent runs as. Defaults to the calling cat.'),
+  targetCatId: z.string().min(1).optional().describe('Which cat the sub-agent runs as. Defaults to the calling cat.'),
   contextMessageIds: z
     .array(z.string().min(1))
     .max(20)
@@ -3008,9 +3024,7 @@ export async function handleSpawnTempAgent(input: {
     try {
       const data = JSON.parse((result.content[0] as { text: string }).text);
       if (data?.status === 'rejected') {
-        return errorResult(
-          `Sub-agent rejected: ${data.reason}${data.detail ? ` — ${data.detail}` : ''}`,
-        );
+        return errorResult(`Sub-agent rejected: ${data.reason}${data.detail ? ` — ${data.detail}` : ''}`);
       }
     } catch {
       // Fall through: a non-JSON or unexpected payload is returned verbatim.
@@ -3509,6 +3523,7 @@ export const callbackTools = [
       'Use when: deliberate independent multi-cat review/ideation needs aggregation. ' +
       'NOT for: a new same-thread single successor (use post_message with action.mode="single") or simple cross-thread notification (use cross_post_message). ' +
       'Output: returns request/status immediately; admitted responses are aggregated and routed to callbackTo, while conflicts return safe_wait without creating request/timer/queue work. ' +
+      'Use continueFrom for one prior worker response when supplementing missing information; target exactly that response’s worker and provide its requestId + execution invocationId. Session target changes are explicitly refused. ' +
       "REQUIRES: searchEvidenceRefs (list what you searched first) OR overrideReason (why you're skipping search). " +
       'GOTCHA: legacy action.mode="single" callers remain accepted during migration and still require one target + idempotencyKey; new single-successor calls should move to post_message. ' +
       'GOTCHA: callbackTo is usually your own catId. For the same subjectRef+actionFamily+successorSlot, accept safe_wait. ' +
@@ -4057,7 +4072,7 @@ export const callbackTools = [
       'Run a short-lived sub-agent on one discrete piece of work and get its answer back directly. ' +
       'Use when: you need a focused side investigation, a second pass over a specific excerpt, or a small independent computation — WITHOUT handing the conversation over. ' +
       'NOT for: collaboration or review (use @mention handoffs instead). ' +
-      'KEY DIFFERENCE vs @mention: the sub-agent\'s output returns to YOU as this tool\'s result; it is never posted to the thread, never visible to other cats, and never counts as a collaboration turn. ' +
+      "KEY DIFFERENCE vs @mention: the sub-agent's output returns to YOU as this tool's result; it is never posted to the thread, never visible to other cats, and never counts as a collaboration turn. " +
       'CONTEXT: the sub-agent sees ONLY the `task` text plus optional `contextFragments` / `contextMessageIds` — it does not receive the thread history, so include everything it needs. ' +
       'LIMITS: at most 3 concurrent sub-agents per turn, one nesting level deep, a shared token budget, and a 5 minute timeout; the parent turn canceling cancels all of its sub-agents. ' +
       'Output: `{ status, output, invocationId, durationMs }`, or `{ status: "rejected", reason }` when a limit blocks the run (e.g. concurrency_limit, budget_exhausted, timeout).',

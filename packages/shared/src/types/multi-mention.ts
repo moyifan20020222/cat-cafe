@@ -1,4 +1,5 @@
 import type { CatId } from './ids.js';
+import type { TurnExecutionSessionBinding } from './turn-execution.js';
 
 // ── Multi-Mention Status ─────────────────────────────────────────────
 export type MultiMentionStatus = 'pending' | 'running' | 'partial' | 'done' | 'timeout' | 'failed';
@@ -27,6 +28,7 @@ export type MultiMentionTriggerType = 'high-impact' | 'cross-domain' | 'uncertai
 export interface MultiMentionRequest {
   readonly id: string;
   readonly threadId: string;
+  readonly ownerUserId?: string;
   readonly initiator: CatId;
   readonly callbackTo: CatId;
   readonly targets: readonly CatId[];
@@ -50,6 +52,20 @@ export interface MultiMentionResponse {
   readonly content: string;
   readonly timestamp: number;
   readonly status: MultiMentionResponseStatus;
+  readonly executions?: readonly MultiMentionWorkerExecutionRef[];
+  /** Target selection remains server-owned; source references are not credentials. */
+  readonly continuation?: {
+    readonly status: 'available' | 'unavailable' | 'unknown';
+    readonly reason?: string;
+    readonly logicalSession?: 'verified' | 'unknown';
+    readonly nativeSession?: 'unknown';
+  };
+}
+
+export interface MultiMentionWorkerExecutionRef {
+  readonly invocationId: string;
+  readonly parentInvocationId: string;
+  readonly sessionBindings?: readonly TurnExecutionSessionBinding[];
 }
 
 // ── Aggregated result ────────────────────────────────────────────────

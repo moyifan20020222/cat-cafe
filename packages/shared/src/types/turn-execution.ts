@@ -39,6 +39,37 @@ export interface TurnExecutionRecord extends CreateTurnExecutionInput {
   status: TurnExecutionStatus;
   endedAt?: number;
   terminalReason?: string;
+  /** Host-observed actual bindings; provenance only, never resume authority. */
+  sessionBindings?: TurnExecutionSessionBinding[];
+}
+
+export interface TurnExecutionSessionBinding {
+  v: 1;
+  managedSessionId: string;
+  runtimeSessionId: string;
+  observedAt: number;
+  /** Hash of server-observed provider/carrier/model/account/workspace identity. */
+  executionFingerprint?: string;
+}
+
+export interface StrictSessionContinuationRef {
+  sourceInvocationId: string;
+  catId: CatId;
+  managedSessionId: string;
+  runtimeSessionId: string;
+  executionFingerprint: string;
+}
+
+export interface RecordTurnExecutionSessionBindingInput {
+  userId: string;
+  threadId: string;
+  catId: CatId;
+  binding: TurnExecutionSessionBinding;
+}
+
+export interface RecordTurnExecutionSessionBindingResult {
+  outcome: 'appended' | 'replayed' | 'already_terminal' | 'not_found' | 'scope_mismatch';
+  record: TurnExecutionRecord | null;
 }
 
 /** Immutable child identity safe to persist beside a visible message body. */

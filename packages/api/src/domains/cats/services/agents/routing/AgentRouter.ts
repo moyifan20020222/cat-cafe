@@ -1719,6 +1719,7 @@ export class AgentRouter {
       persistenceContext?: PersistenceContext;
       /** F167 Phase S: generation/terminal fence immediately before route output commit. */
       beforeOutputCommit?: RouteOptions['beforeOutputCommit'];
+      strictSessionContinuation?: RouteOptions['strictSessionContinuation'];
       /** F108: parentInvocationId for WorklistRegistry concurrent isolation */
       parentInvocationId?: string;
       /** Required for every direct invocation path so prompt exposure cannot silently bypass Queue custody. */
@@ -1872,6 +1873,7 @@ export class AgentRouter {
       ...(options?.cursorBoundaries ? { cursorBoundaries: options.cursorBoundaries } : {}),
       ...(options?.persistenceContext ? { persistenceContext: options.persistenceContext } : {}),
       ...(options?.beforeOutputCommit ? { beforeOutputCommit: options.beforeOutputCommit } : {}),
+      ...(options?.strictSessionContinuation ? { strictSessionContinuation: options.strictSessionContinuation } : {}),
       ...(options?.parentInvocationId ? { parentInvocationId: options.parentInvocationId } : {}),
       ...(options?.onPromptMessagesExposed ? { onPromptMessagesExposed: options.onPromptMessagesExposed } : {}),
       routeSpan,

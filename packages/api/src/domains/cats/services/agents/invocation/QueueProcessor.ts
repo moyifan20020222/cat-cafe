@@ -537,7 +537,7 @@ export interface QueueProcessorDeps {
   /** F254 Phase E: typed successor preflight/adoption and crash closure. */
   freshnessClosureStore?: FreshnessClosureStore;
   /** Durable child lifecycle and causal coverage; auth registry is not historical truth. */
-  turnExecutionStore?: Pick<ITurnExecutionStore, 'get'>;
+  turnExecutionStore?: Pick<ITurnExecutionStore, 'get' | 'listByParent'>;
   /** F167 Phase S.1: carrier preflight plus failed/canceled runtime outcomes; success requires Evidence→Verdict. */
   actionSuccessorLeaseStore?: Pick<ActionSuccessorLeaseStore, 'preflight' | 'preflightOutput' | 'commitOutcome'>;
   /** F167: retire structurally replaced ordinary A2A carriers before provider publication. */
@@ -555,7 +555,8 @@ export type EntryCompleteHook = (
   entryId: string,
   status: 'succeeded' | 'failed' | 'canceled' | 'canceled_by_user',
   responseText: string,
-) => void;
+  metadata?: { executions: import('@cat-cafe/shared').MultiMentionWorkerExecutionRef[] },
+) => void | Promise<void>;
 
 export type ContinuationEnqueueOutcome =
   | 'enqueued'
@@ -5011,6 +5012,7 @@ export class QueueProcessor {
           cursorBoundaries,
           persistenceContext,
           ...(invocationId ? { parentInvocationId: invocationId } : {}),
+          ...(entry.strictSessionContinuation ? { strictSessionContinuation: entry.strictSessionContinuation } : {}),
           persistedPromptMessageIds: messageIds,
           // F063: this is the authoritative per-message hydration subset. Passing
           // an explicit empty/partial array prevents the aggregate raw batch text
@@ -5742,8 +5744,27 @@ export class QueueProcessor {
       if (completeHook) {
         this.entryCompleteHooks.delete(entry.id);
         if (!replayClaimLost) {
+          let executions: import('@cat-cafe/shared').MultiMentionWorkerExecutionRef[] = [];
           try {
-            completeHook(entry.id, completionHookStatus, completionHookResponse);
+            executions =
+              invocationId &&
+              this.deps.turnExecutionStore &&
+              typeof this.deps.turnExecutionStore.listByParent === 'function'
+                ? (await this.deps.turnExecutionStore.listByParent(invocationId))
+                    .filter((record) => targetCats.includes(record.catId))
+                    .map((record) => ({
+                      invocationId: record.invocationId,
+                      parentInvocationId: record.parentInvocationId,
+                      ...(record.sessionBindings?.length
+                        ? { sessionBindings: record.sessionBindings.map((binding) => ({ ...binding })) }
+                        : {}),
+                    }))
+                : [];
+          } catch {
+            /* Keep the response body if Session provenance cannot be read. */
+          }
+          try {
+            await completeHook(entry.id, completionHookStatus, completionHookResponse, { executions });
           } catch {
             /* best-effort: hook errors must not break queue chain */
           }

@@ -86,7 +86,27 @@ function resultContent(input: ResultDeliveryInput, policy: DeliveryPolicy): stri
   for (const response of result.responses) {
     const label = catRegistry.tryGet(response.catId)?.config.displayName ?? response.catId;
     if (response.status === 'received') lines.push(`### ${label}`, response.content || '(空回答)', '');
-    else lines.push(`### ${label} — ${response.status === 'timeout' ? '超时' : '失败'}`, '');
+    else
+      lines.push(
+        `### ${label} — ${response.status === 'timeout' ? '超时' : '失败'}`,
+        response.content || '(无输出)',
+        '',
+      );
+    for (const execution of response.executions ?? []) {
+      lines.push(`执行来源 ID：${execution.invocationId}`);
+      if (execution.sessionBindings?.length) {
+        lines.push(`实际 Session 绑定：${JSON.stringify(execution.sessionBindings)}`);
+      } else {
+        lines.push('实际 Session 绑定：unknown（本次执行没有记录到可验证绑定）');
+      }
+      lines.push('该 ID 只用于服务端核对来源，不是 Session 恢复凭证。', '');
+    }
+    if (response.continuation) {
+      lines.push(
+        `续接状态：${response.continuation.status}；逻辑 Session：${response.continuation.logicalSession ?? 'unknown'}；原生上下文连续性：${response.continuation.nativeSession ?? 'unknown'}。`,
+        '',
+      );
+    }
   }
   return lines.join('\n');
 }

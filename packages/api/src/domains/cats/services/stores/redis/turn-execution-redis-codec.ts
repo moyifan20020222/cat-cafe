@@ -1,11 +1,14 @@
 import type { CatId } from '@cat-cafe/shared';
 import {
   assertCreateTurnExecutionInput,
+  assertTurnExecutionSessionBinding,
   assertTurnExecutionTerminalInput,
+  sameTurnExecutionSessionBinding,
   serializeTurnExecutionIdentity,
   type TurnExecutionCausalRefs,
   type TurnExecutionKind,
   type TurnExecutionRecord,
+  type TurnExecutionSessionBinding,
   type TurnExecutionStatus,
 } from '../ports/TurnExecutionStore.js';
 
@@ -22,6 +25,7 @@ export interface RedisTurnExecutionHash {
   status?: string;
   endedAt?: string;
   terminalReason?: string;
+  sessionBindings?: string;
 }
 
 type RedisTurnExecutionIdentityHash = RedisTurnExecutionHash &
@@ -66,9 +70,21 @@ function hasValidLifecycle(record: TurnExecutionRecord): boolean {
 export function hydrateTurnExecution(data: RedisTurnExecutionHash): TurnExecutionRecord | null {
   if (!hasIdentityFields(data)) return null;
   try {
-    if (!['ordinary', 'routing_guard', 'freshness_supplement'].includes(data.executionKind)) return null;
+    if (!['ordinary', 'routing_guard', 'freshness_supplement', 'sub_agent'].includes(data.executionKind)) return null;
     if (!['running', 'succeeded', 'failed', 'canceled', 'interrupted'].includes(data.status)) return null;
     const causal = parseCausal(data.causal);
+    let sessionBindings: TurnExecutionSessionBinding[] | undefined;
+    if (data.sessionBindings) {
+      const parsed: unknown = JSON.parse(data.sessionBindings);
+      if (!Array.isArray(parsed) || parsed.length === 0) return null;
+      sessionBindings = parsed as TurnExecutionSessionBinding[];
+      for (const [index, binding] of sessionBindings.entries()) {
+        assertTurnExecutionSessionBinding(binding);
+        if (binding.observedAt < Number(data.startedAt)) return null;
+        if (sessionBindings.slice(0, index).some((previous) => sameTurnExecutionSessionBinding(previous, binding)))
+          return null;
+      }
+    }
     const record: TurnExecutionRecord = {
       invocationId: data.invocationId,
       parentInvocationId: data.parentInvocationId,
@@ -81,6 +97,7 @@ export function hydrateTurnExecution(data: RedisTurnExecutionHash): TurnExecutio
       status: data.status as TurnExecutionStatus,
       ...(data.endedAt ? { endedAt: Number(data.endedAt) } : {}),
       ...(data.terminalReason ? { terminalReason: data.terminalReason } : {}),
+      ...(sessionBindings ? { sessionBindings } : {}),
     };
     assertCreateTurnExecutionInput(record);
     if (!hasValidLifecycle(record)) return null;
