@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { normalizeModelSlug } from '@cat-cafe/shared';
 import { resolveCliCommand } from '../utils/cli-resolve.js';
 import { resolveWindowsSpawnPlan } from '../utils/cli-spawn-win.js';
 
@@ -29,6 +30,41 @@ export interface CodexModelCatalogResponse {
 export interface CodexModelCatalogFallback {
   defaultModel?: string;
   models: string[];
+}
+
+/** Use only exact CLI metadata; a template suggestion makes no capability claim. */
+export function findCodexReasoningLevels(
+  catalog: Pick<CodexModelCatalogResponse, 'source' | 'models'>,
+  model: string,
+): readonly string[] | undefined {
+  if (catalog.source !== 'codex-cli') return undefined;
+  const slug = normalizeModelSlug(model);
+  return catalog.models.find((entry) => normalizeModelSlug(entry.slug) === slug)?.supportedReasoningLevels;
+}
+
+export async function resolveCodexReasoningLevels(model: string): Promise<readonly string[] | undefined> {
+  const capability = await resolveCodexReasoningCapabilities(model);
+  return capability.freshness === 'fresh' ? capability.levels : undefined;
+}
+
+export interface CodexReasoningCapabilities {
+  levels?: readonly string[];
+  freshness: 'fresh' | 'stale' | 'fallback' | 'unknown-model';
+}
+
+export function projectCodexReasoningCapabilities(
+  catalog: CodexModelCatalogResponse,
+  model: string,
+): CodexReasoningCapabilities {
+  const levels = findCodexReasoningLevels(catalog, model);
+  return {
+    levels,
+    freshness: catalog.source !== 'codex-cli' ? 'fallback' : levels === undefined ? 'unknown-model' : catalog.freshness,
+  };
+}
+
+export async function resolveCodexReasoningCapabilities(model: string): Promise<CodexReasoningCapabilities> {
+  return projectCodexReasoningCapabilities(await codexModelCatalogService.getCatalog({ models: [] }), model);
 }
 
 interface CatalogDependencies {

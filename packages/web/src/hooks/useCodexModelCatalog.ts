@@ -1,5 +1,6 @@
 'use client';
 
+import { getCliEffortOptionsForProvider, normalizeModelSlug } from '@cat-cafe/shared';
 import { useEffect, useState } from 'react';
 import { apiFetch } from '@/utils/api-client';
 
@@ -18,6 +19,14 @@ export interface CodexModelCatalog {
   fetchedAt?: string;
   warning?: string;
   models: CodexModelCatalogEntry[];
+}
+
+export function codexReasoningOptions(catalog: CodexModelCatalog | null, model: string) {
+  const entry =
+    catalog?.source === 'codex-cli'
+      ? catalog.models.find((item) => normalizeModelSlug(item.slug) === normalizeModelSlug(model))
+      : undefined;
+  return getCliEffortOptionsForProvider('openai', model, entry?.supportedReasoningLevels);
 }
 
 export function codexModelSlugs(catalog: CodexModelCatalog | null, configuredModels: readonly string[] = []): string[] {

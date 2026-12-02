@@ -8,6 +8,7 @@ import type {
   QueueMessageReceipt,
   ReplyPreview,
   SchedulerMessageExtra,
+  RichInteractiveBlock as SharedRichInteractiveBlock,
   TurnExecutionMessageProjection,
 } from '@cat-cafe/shared';
 import type { EvidenceSourceType } from '@/types/evidence';
@@ -192,6 +193,7 @@ export interface RichInteractiveBlock {
   selectedIds?: string[];
   /** Phase C: blocks sharing the same groupId are submitted together */
   groupId?: string;
+  question?: SharedRichInteractiveBlock['question'];
 }
 
 /** F088 Phase J: File attachment block */

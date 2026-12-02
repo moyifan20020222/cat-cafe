@@ -525,6 +525,22 @@ export class InvocationQueue {
     return 'restored';
   }
 
+  /** Admit one already-persisted user carrier without allocating another identity. */
+  admitDurableUserEntry(entry: QueueEntry): 'restored' | 'existing' | 'full' {
+    if (entry.source !== 'user' || !entry.messageId || entry.status !== 'queued') {
+      throw new Error('durable user admission requires a queued persisted user carrier');
+    }
+    const queue = this.getOrCreate(this.scopeKey(entry.threadId, entry.userId));
+    if (queue.some((candidate) => candidate.id === entry.id)) return 'existing';
+    if (
+      queue.filter((candidate) => candidate.source === 'user' && candidate.status === 'queued').length >=
+      MAX_QUEUE_DEPTH
+    ) {
+      return 'full';
+    }
+    return this.restoreDurableEntry(entry);
+  }
+
   /** F254 D1.1: queued freshness input scoped to the cat that would process it. */
   getQueuedFreshnessMessagesForCat(
     threadId: string,
@@ -1548,6 +1564,7 @@ export class InvocationQueue {
       entry.targetCats.length === 1 &&
       !!targetCatId &&
       !entry.autoExecute &&
+      !entry.strictSessionContinuation &&
       !entry.sourceCategory &&
       !entry.actionSuccessorFence &&
       !entry.waitContinuationCarrier &&
@@ -2146,7 +2163,7 @@ export class InvocationQueue {
     queued.sort(InvocationQueue.compareEntries);
 
     const first = queued[0]!;
-    if (first.source !== 'user') return [{ ...first }];
+    if (first.source !== 'user' || first.strictSessionContinuation) return [{ ...first }];
 
     const batch: QueueEntry[] = [{ ...first }];
     const firstTargetsSorted = sorted(first.targetCats);
@@ -2154,6 +2171,7 @@ export class InvocationQueue {
       const e = queued[i]!;
       if (
         e.source !== 'user' ||
+        e.strictSessionContinuation ||
         e.intent !== first.intent ||
         e.ownerAuthProvenance !== first.ownerAuthProvenance ||
         !arraysEqual(sorted(e.targetCats), firstTargetsSorted)

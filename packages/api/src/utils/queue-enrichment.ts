@@ -21,7 +21,8 @@ export interface QueueEntryMessagePreview {
 }
 
 /** QueueEntry enriched with message preview for frontend consumption. */
-export interface EnrichedQueueEntry extends Omit<QueueEntry, 'ownerAuthProvenance' | 'exactSteerBatch'> {
+export interface EnrichedQueueEntry
+  extends Omit<QueueEntry, 'ownerAuthProvenance' | 'exactSteerBatch' | 'strictSessionContinuation'> {
   targetStates: Record<string, 'queued' | 'notified' | 'awakened' | 'seen' | 'failed' | 'steering' | 'handled'>;
   messagePreview?: QueueEntryMessagePreview;
   queueReceipt?: QueueMessageReceipt;
@@ -173,6 +174,7 @@ export function projectPublicQueueEntry(entry: QueueEntry): EnrichedQueueEntry {
   const {
     ownerAuthProvenance: _internalOwnerAuthProvenance,
     exactSteerBatch: _internalExactSteerBatch,
+    strictSessionContinuation: _internalStrictSessionContinuation,
     ...publicEntry
   } = entry;
   const notified = new Set(entry.queuedNotifiedByCatIds ?? []);

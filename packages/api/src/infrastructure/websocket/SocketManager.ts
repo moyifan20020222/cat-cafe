@@ -459,6 +459,12 @@ export class SocketManager {
     this.io.to(room).emit(event, data);
   }
 
+  /** Persistent private cards must never be broadcast to every Thread subscriber. */
+  emitAgentMessageToUser(userId: string, message: AgentMessage, threadId: string): void {
+    // A private event has no Thread-wide seq: other users must not see false sequence gaps.
+    this.io.to(`user:${userId}`).emit('agent_message', { ...message, threadId });
+  }
+
   broadcastToRoomWithAck(room: string, event: string, data: unknown, timeoutMs = 1500): Promise<unknown[]> {
     type AckBroadcastOperator = {
       emit(eventName: string, payload: unknown, callback: (error: Error | null, responses: unknown[]) => void): boolean;

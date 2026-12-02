@@ -2242,6 +2242,7 @@ async function main(): Promise<void> {
   });
   memoryCueDeps.sourceReader = memoryCueRuntime.sourceReader;
   router = new AgentRouter({
+    invocationRecordStore,
     agentRegistry,
     registry,
     messageStore,
@@ -2336,6 +2337,7 @@ async function main(): Promise<void> {
     messageStore,
     queueCustodyCoordinator,
     turnExecutionStore,
+    sessionChainStore,
     log: app.log,
     // F302: the terminal hop closes the run row opened by invoke-single-cat.
     // Without this the row stays `running` forever — the store being optional
@@ -2685,6 +2687,7 @@ async function main(): Promise<void> {
     invocationTracker,
     invocationRecordStore,
     turnExecutionStore,
+    sessionChainStore,
     summaryStore,
     draftStore,
     invocationQueue,

@@ -2,6 +2,11 @@ import React from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+vi.mock('../QuestionBlock', () => ({
+  QuestionBlock: ({ block, threadId }: { block: { id: string }; threadId?: string }) =>
+    React.createElement('output', { 'data-testid': 'bound-question', 'data-block': block.id, 'data-thread': threadId }),
+}));
+
 vi.mock('@/components/TransferTargetPicker', async () => {
   const { createElement } = await vi.importActual<typeof import('react')>('react');
   return {
@@ -31,6 +36,57 @@ describe('RichBlocks exact forwarding', () => {
   afterEach(() => {
     React.act(() => root.unmount());
     container.remove();
+  });
+
+  it('keeps bound questions independent from explicit and automatic interactive groups', () => {
+    const question = {
+      id: 'q',
+      version: 1 as const,
+      ownerCatId: 'codex',
+      sourceInvocationId: 'worker',
+      sourceParentInvocationId: 'parent',
+    };
+    React.act(() => {
+      root.render(
+        <RichBlocks
+          blocks={[
+            {
+              id: 'q-1',
+              kind: 'interactive',
+              v: 1,
+              interactiveType: 'select',
+              options: [{ id: 'a', label: 'A' }],
+              question,
+            },
+            {
+              id: 'q-2',
+              kind: 'interactive',
+              v: 1,
+              interactiveType: 'select',
+              groupId: 'group',
+              options: [{ id: 'b', label: 'B' }],
+              question: { ...question, id: 'q2' },
+            },
+            {
+              id: 'q-3',
+              kind: 'interactive',
+              v: 1,
+              interactiveType: 'select',
+              groupId: 'group',
+              options: [{ id: 'c', label: 'C' }],
+              question: { ...question, id: 'q3' },
+            },
+          ]}
+          messageId="source-message"
+          sourceThreadId="original-thread"
+          forwardingEnabled={false}
+        />,
+      );
+    });
+    const rendered = [...container.querySelectorAll<HTMLOutputElement>('[data-testid="bound-question"]')];
+    expect(rendered.map((item) => item.dataset.block)).toEqual(['q-1', 'q-2', 'q-3']);
+    expect(rendered.every((item) => item.dataset.thread === 'original-thread')).toBe(true);
+    expect(container.textContent).not.toContain('全部提交');
   });
 
   it('opens the shared picker with only the selected block identity and source-record refs', () => {

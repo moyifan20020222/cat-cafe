@@ -137,6 +137,9 @@ export function KnowledgeCurationDialog({ open, candidate, ownerScopeKey, onClos
               交给 Agent 整理
             </h2>
             <p className="mt-1 text-xs text-cafe-secondary">产物先作为草稿，审阅后再决定入库或启用。</p>
+            <p className="mt-1 text-xs text-cafe-secondary">
+              整理结果将分别列出触发条件、执行内容、适用范围、来源及验证方式。
+            </p>
           </div>
           <button
             type="button"

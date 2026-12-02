@@ -34,6 +34,7 @@ import type { RetryAuthorityCommit } from '../../../../ball-custody/WaitContinua
 import type { RetryAuthorityFailureReason } from '../../../../ball-custody/WaitContinuationRetryPreflight.js';
 import { waitContinuationCarriersMatch } from '../../../../ball-custody/wait-continuation-carrier.js';
 import type { MemoryCueOpportunitySeed } from '../../../../memory/cue/MemoryCueInvocationPromptService.js';
+import { assertBoundQuestionAnswerSource } from './bound-question-source.js';
 import { backfillEvalRunTools, closeEvalRuns } from './eval-run-observer.js';
 
 // Re-exported because the terminal path fires it fire-and-forget; tests and
@@ -538,6 +539,7 @@ export interface QueueProcessorDeps {
   freshnessClosureStore?: FreshnessClosureStore;
   /** Durable child lifecycle and causal coverage; auth registry is not historical truth. */
   turnExecutionStore?: Pick<ITurnExecutionStore, 'get' | 'listByParent'>;
+  sessionChainStore?: Pick<import('../../stores/ports/SessionChainStore.js').ISessionChainStore, 'getActive'>;
   /** F167 Phase S.1: carrier preflight plus failed/canceled runtime outcomes; success requires Evidence→Verdict. */
   actionSuccessorLeaseStore?: Pick<ActionSuccessorLeaseStore, 'preflight' | 'preflightOutput' | 'commitOutcome'>;
   /** F167: retire structurally replaced ordinary A2A carriers before provider publication. */
@@ -3821,6 +3823,29 @@ export class QueueProcessor {
 
     try {
       // Pre-start retirement is shared Queue truth, not an A2A convention.
+      if (messageId && entry.strictSessionContinuation?.sourceParentInvocationId) {
+        const questionAnswer = await messageStore.getById(messageId);
+        if (questionAnswer?.extra?.questionAnswer) {
+          try {
+            await assertBoundQuestionAnswerSource({
+              answer: questionAnswer,
+              messageStore,
+              invocationRecordStore: invocationRecordStore.get
+                ? { get: (id) => invocationRecordStore.get!(id) }
+                : undefined,
+              threadStore: this.deps.threadStore?.get ? { get: (id) => this.deps.threadStore!.get!(id) } : undefined,
+              turnExecutionStore: this.deps.turnExecutionStore,
+              sessionChainStore: this.deps.sessionChainStore,
+            });
+          } catch (error) {
+            log.warn({ error, messageId, threadId }, 'Question source changed before execution');
+            await messageStore.markCanceled(messageId);
+            return executionResult('canceled');
+          }
+        } else {
+          return executionResult('canceled');
+        }
+      }
       // Inspect the complete reserved batch before any provider side effect so
       // an old coroutine cannot re-enter after durable retirement completed.
       const replayFenceCoordinator = this.deps.queueCustodyCoordinator;

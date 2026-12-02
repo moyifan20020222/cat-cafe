@@ -36,7 +36,7 @@ export function extractRichFromText(text: string): {
         if (parsed?.v === 1 && Array.isArray(parsed.blocks)) {
           for (const b of parsed.blocks) {
             const normalized = normalizeRichBlock(b);
-            if (isValidRichBlock(normalized)) {
+            if (isValidRichBlock(normalized) && !('question' in normalized)) {
               blocks.push(normalized);
             }
           }
@@ -60,7 +60,7 @@ export function extractRichFromText(text: string): {
           const validated: RichBlock[] = [];
           for (const b of arr) {
             const normalized = normalizeRichBlock(b);
-            if (isValidRichBlock(normalized)) validated.push(normalized);
+            if (isValidRichBlock(normalized) && !('question' in normalized)) validated.push(normalized);
           }
           // Only accept if ALL elements validated — partial match means this
           // is not a pure rich-block array; keep original text intact (#85 P1).

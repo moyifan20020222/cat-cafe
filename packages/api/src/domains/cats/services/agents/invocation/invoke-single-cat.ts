@@ -854,6 +854,10 @@ export interface InvocationDeps {
   readonly apiUrl: string;
   /** Durable child-execution lifecycle truth. Optional only for isolated tests/legacy wiring. */
   readonly turnExecutionStore?: ITurnExecutionStore;
+  readonly invocationRecordStore?: Pick<
+    import('../../stores/ports/InvocationRecordStore.js').IInvocationRecordStore,
+    'get'
+  >;
   /** F045 Gap #4: Redis-backed task progress snapshots (optional in memory mode/tests) */
   readonly taskProgressStore?: TaskProgressStore;
   /** F24: Session chain store for context health tracking */
@@ -1704,6 +1708,7 @@ export async function* invokeSingleCat(deps: InvocationDeps, params: InvocationP
         threadId,
         catId,
         turnExecutionStore: deps.turnExecutionStore,
+        invocationRecordStore: deps.invocationRecordStore,
         sessionChainStore: deps.sessionChainStore,
       });
     }
@@ -1827,6 +1832,7 @@ export async function* invokeSingleCat(deps: InvocationDeps, params: InvocationP
         threadId,
         catId,
         turnExecutionStore: deps.turnExecutionStore,
+        invocationRecordStore: deps.invocationRecordStore,
         sessionChainStore: deps.sessionChainStore,
       });
     }
@@ -1963,6 +1969,7 @@ export async function* invokeSingleCat(deps: InvocationDeps, params: InvocationP
         threadId,
         catId,
         turnExecutionStore: deps.turnExecutionStore,
+        invocationRecordStore: deps.invocationRecordStore,
         sessionChainStore: deps.sessionChainStore,
       });
     }
@@ -2553,6 +2560,7 @@ export async function* invokeSingleCat(deps: InvocationDeps, params: InvocationP
         threadId,
         catId,
         turnExecutionStore: deps.turnExecutionStore,
+        invocationRecordStore: deps.invocationRecordStore,
         sessionChainStore: deps.sessionChainStore,
         ...(sessionId ? { runtimeSessionId: sessionId } : {}),
         executionFingerprint: continuationExecutionFingerprint,
@@ -3483,6 +3491,7 @@ export async function* invokeSingleCat(deps: InvocationDeps, params: InvocationP
             threadId,
             catId,
             turnExecutionStore: deps.turnExecutionStore,
+            invocationRecordStore: deps.invocationRecordStore,
             sessionChainStore: deps.sessionChainStore,
             runtimeSessionId: msg.sessionId,
             executionFingerprint: continuationExecutionFingerprint,

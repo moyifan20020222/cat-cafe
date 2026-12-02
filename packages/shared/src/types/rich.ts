@@ -145,6 +145,14 @@ export interface RichInteractiveBlock extends RichBlockBase {
   selectedIds?: string[];
   /** Phase C: blocks sharing the same groupId are submitted together */
   groupId?: string;
+  /** Host-created question identity. Generic rich input must never mint this binding. */
+  question?: {
+    id: string;
+    version: 1;
+    ownerCatId: string;
+    sourceInvocationId: string;
+    sourceParentInvocationId: string;
+  };
 }
 
 /** F088 Phase J: File attachment block — generated document or uploaded file.
@@ -327,7 +335,14 @@ function isValidInteractiveBlock(obj: Record<string, unknown>): boolean {
     hasOptionalString(obj, 'messageTemplate') &&
     hasOptionalBoolean(obj, 'disabled') &&
     (!('selectedIds' in obj) || Array.isArray(obj.selectedIds)) &&
-    (!('groupId' in obj) || isNonEmptyString(obj.groupId))
+    (!('groupId' in obj) || isNonEmptyString(obj.groupId)) &&
+    (!('question' in obj) ||
+      (isRecord(obj.question) &&
+        obj.question.version === 1 &&
+        isNonEmptyString(obj.question.id) &&
+        isNonEmptyString(obj.question.ownerCatId) &&
+        isNonEmptyString(obj.question.sourceInvocationId) &&
+        isNonEmptyString(obj.question.sourceParentInvocationId)))
   );
 }
 

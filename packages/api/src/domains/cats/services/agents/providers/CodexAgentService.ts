@@ -50,6 +50,7 @@ import {
   getCodexOAuthTransport,
   getCodexSandboxMode,
 } from '../../../../../config/codex-cli.js';
+import { resolveCodexReasoningLevels } from '../../../../../config/codex-model-catalog.js';
 import { estimateCostFromTokens } from '../../../../../config/model-pricing.js';
 import { createModuleLogger } from '../../../../../infrastructure/logger.js';
 import { buildActiveWriterRecoveryDiagnostic, buildCliDiagnostics } from '../../../../../utils/cli-diagnostics.js';
@@ -274,6 +275,8 @@ function redactUrlForLog(url: string): string {
  * F32-b: catId and model are constructor parameters
  */
 interface CodexAgentServiceOptions {
+  /** Resolve exact model capabilities from the installed CLI (test seam). */
+  resolveReasoningLevels?: typeof resolveCodexReasoningLevels;
   /** F32-b: catId for this instance (default: 'codex') */
   catId?: CatId;
   /** F32-b: model override (default: resolved via getCatModel) */
@@ -408,6 +411,7 @@ export function buildCodexReasoningArgs(effortLevel: string): string[] {
  */
 const RESERVED_SYSTEM_CONFIG_KEYS: ReadonlySet<string> = new Set([
   'developer_instructions',
+  'model_reasoning_effort',
   'service_tier',
   'model',
   'model_context_window',
@@ -1003,6 +1007,7 @@ export class CodexAgentService implements AgentService {
   private readonly carrierMode: CodexCarrierMode;
   private readonly approvalSurface: CodexApprovalSurface;
   private readonly appServerHostPool: CodexAppServerHostPool | undefined;
+  private readonly resolveReasoningLevels: typeof resolveCodexReasoningLevels;
   /** F203 Phase C: compiles per-cat L0 → OpenAI developer role (-c). */
   private readonly l0CompilerFn: typeof compileL0ViaSubprocess;
 
@@ -1021,6 +1026,7 @@ export class CodexAgentService implements AgentService {
     // than relying on transport names or timing heuristics.
     this.approvalSurface = options?.approvalSurface ?? 'unavailable';
     this.appServerHostPool = options?.appServerHostPool;
+    this.resolveReasoningLevels = options?.resolveReasoningLevels ?? resolveCodexReasoningLevels;
   }
 
   /** F203 Phase C — this service injects L0 via `-c developer_instructions=` (Task 4). */
@@ -1119,6 +1125,7 @@ export class CodexAgentService implements AgentService {
       effectiveModel,
       inheritedEffort,
       options?.reasoningEffortOverride,
+      options?.reasoningEffortOverride ? ((await this.resolveReasoningLevels(effectiveModel)) ?? null) : undefined,
     ).effective;
     const reasoningArgs = buildCodexReasoningArgs(effortLevel);
     const sandboxConfigArgs = ['--config', `sandbox_mode=${toTomlString(sandboxMode)}`];

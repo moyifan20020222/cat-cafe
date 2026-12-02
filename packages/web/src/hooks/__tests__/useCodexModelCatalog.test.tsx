@@ -5,7 +5,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 const apiFetchMock = vi.hoisted(() => vi.fn());
 vi.mock('@/utils/api-client', () => ({ apiFetch: (...args: unknown[]) => apiFetchMock(...args) }));
 
-const { codexModelSlugs, useCodexModelCatalog } = await import('../useCodexModelCatalog');
+const { codexModelSlugs, useCodexModelCatalog, codexReasoningOptions } = await import('../useCodexModelCatalog');
 
 function CatalogProbe({ enabled }: { enabled: boolean }) {
   const catalog = useCodexModelCatalog(enabled);
@@ -13,6 +13,16 @@ function CatalogProbe({ enabled }: { enabled: boolean }) {
 }
 
 describe('useCodexModelCatalog', () => {
+  it('projects reasoning choices from the exact CLI model instead of an old family table', () => {
+    const catalog = {
+      provider: 'codex' as const,
+      source: 'codex-cli' as const,
+      freshness: 'fresh' as const,
+      models: [{ slug: 'gpt-6.2-astra', displayName: 'Astra', supportedReasoningLevels: ['low', 'high', 'ultra'] }],
+    };
+    expect(codexReasoningOptions(catalog, 'openai/GPT-6.2-ASTRA')).toEqual(['low', 'high', 'ultra']);
+    expect(codexReasoningOptions(null, 'gpt-6.2-astra')).toEqual(['low', 'medium', 'high', 'xhigh']);
+  });
   let container: HTMLDivElement;
   let root: Root;
 

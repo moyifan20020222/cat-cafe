@@ -1,6 +1,6 @@
 import type { CatProvider } from './types/cat.js';
 
-export const CLI_EFFORT_VALUES = ['low', 'medium', 'high', 'max', 'xhigh', 'ultra'] as const;
+export const CLI_EFFORT_VALUES = ['none', 'minimal', 'low', 'medium', 'high', 'max', 'xhigh', 'ultra'] as const;
 /** Maintained cross-client presets used by thread overrides and Hub suggestions. */
 export type CliEffortPreset = (typeof CLI_EFFORT_VALUES)[number];
 /** Canonical non-empty provider-native value persisted on a member. */
@@ -8,7 +8,7 @@ export type CliEffortValue = string;
 export type CliEffortProvider = 'anthropic' | 'openai' | 'kimi';
 export type CliEffortPatchValue = CliEffortPreset | null;
 export type CliEffortOverrideSource = 'thread_override' | 'inherited';
-export type CliEffortOverrideCompatibility = 'compatible' | 'incompatible';
+export type CliEffortOverrideCompatibility = 'compatible' | 'incompatible' | 'unknown';
 
 export interface CliEffortOverrideResolution {
   effective: CliEffortValue;
@@ -59,8 +59,18 @@ function isKimiEffortCapableModel(model: string | null | undefined): boolean {
 export function getCliEffortOptionsForProvider(
   provider: CatProvider | string,
   model?: string | null,
+  discoveredLevels?: readonly string[] | null,
 ): readonly CliEffortPreset[] | null {
   if (!isCliEffortProvider(provider)) return null;
+  if (provider === 'openai' && discoveredLevels != null) {
+    return [
+      ...new Set(
+        discoveredLevels.filter((level): level is CliEffortPreset =>
+          CLI_EFFORT_VALUES.includes(level as CliEffortPreset),
+        ),
+      ),
+    ];
+  }
   if (provider === 'openai' && isGpt56Model(model)) return GPT_5_6_OPENAI_EFFORT_OPTIONS;
   if (provider === 'kimi') return isKimiEffortCapableModel(model) ? CLI_EFFORT_OPTIONS_BY_PROVIDER.kimi : null;
   return CLI_EFFORT_OPTIONS_BY_PROVIDER[provider];
@@ -74,9 +84,10 @@ export function isValidCliEffortForProvider(
   provider: CatProvider | string,
   effort: string | null | undefined,
   model?: string | null,
+  discoveredLevels?: readonly string[] | null,
 ): effort is CliEffortPreset {
   if (!effort) return false;
-  const options = getCliEffortOptionsForProvider(provider, model);
+  const options = getCliEffortOptionsForProvider(provider, model, discoveredLevels);
   return options ? options.includes(effort as CliEffortPreset) : false;
 }
 
@@ -100,11 +111,16 @@ export function resolveCliEffortOverride(
   model: string | null | undefined,
   inherited: CliEffortValue,
   override: CliEffortPreset | null | undefined,
+  discoveredLevels?: readonly string[] | null,
 ): CliEffortOverrideResolution {
   if (!override) {
     return { effective: inherited, source: 'inherited', compatibility: 'compatible' };
   }
-  if (!isValidCliEffortForProvider(provider, override, model)) {
+  // Explicit null means live Codex capabilities are unverified. Preserve the user's intent.
+  if (provider === 'openai' && discoveredLevels === null) {
+    return { effective: override, source: 'thread_override', compatibility: 'unknown' };
+  }
+  if (!isValidCliEffortForProvider(provider, override, model, discoveredLevels)) {
     return { effective: inherited, source: 'inherited', compatibility: 'incompatible' };
   }
   return { effective: override, source: 'thread_override', compatibility: 'compatible' };

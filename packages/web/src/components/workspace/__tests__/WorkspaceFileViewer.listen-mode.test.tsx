@@ -8,6 +8,7 @@ const startDocument = vi.hoisted(() => vi.fn());
 vi.mock('@/services/DocumentListenController', () => ({
   documentListenController: { startDocument },
 }));
+vi.mock('../CodeViewer', () => ({ CodeViewer: () => <div data-testid="code-viewer" /> }));
 
 import { extractListenSentences } from '@/lib/listen-mode/markdown-sentences';
 import { useChatStore } from '@/stores/chatStore';
@@ -35,22 +36,26 @@ describe('WorkspaceFileViewer listen mode', () => {
     Reflect.deleteProperty(HTMLElement.prototype, 'scrollIntoView');
   });
 
-  async function renderViewer(content = '# 标题\n第一句。第二句。') {
+  async function renderViewer(
+    content = '# 标题\n第一句。第二句。',
+    options: { sha256?: string; truncated?: boolean; binary?: boolean; editMode?: boolean } = {},
+  ) {
     await act(async () => {
       root.render(
         <WorkspaceFileViewer
           file={{
             path: 'docs/research.md',
             content,
-            sha256: 'sha-1',
+            sha256: options.sha256 ?? 'sha-1',
             size: 24,
             mime: 'text/markdown',
-            truncated: false,
+            truncated: options.truncated ?? false,
+            binary: options.binary,
           }}
           openFilePath="docs/research.md"
           openTabs={['docs/research.md']}
           canEdit={true}
-          editMode={false}
+          editMode={options.editMode ?? false}
           isMarkdown={true}
           isHtml={false}
           isJsx={false}
@@ -111,6 +116,18 @@ describe('WorkspaceFileViewer listen mode', () => {
       }),
       undefined,
     );
+  });
+
+  it('offers curation only for a full verified text source outside editing mode', async () => {
+    const content = '# 可整理资料\n触发条件和执行步骤。';
+    await renderViewer(content, { sha256: 'a'.repeat(64) });
+    expect(container.querySelector('button[title="从当前文件整理触发条件与执行内容"]')).not.toBeNull();
+    await renderViewer(content, { sha256: 'a'.repeat(64), truncated: true });
+    expect(container.querySelector('button[title="从当前文件整理触发条件与执行内容"]')).toBeNull();
+    await renderViewer(content, { sha256: 'a'.repeat(64), binary: true });
+    expect(container.querySelector('button[title="从当前文件整理触发条件与执行内容"]')).toBeNull();
+    await renderViewer(content, { sha256: 'a'.repeat(64), editMode: true });
+    expect(container.querySelector('button[title="从当前文件整理触发条件与执行内容"]')).toBeNull();
   });
 
   it('starts from the exact inline sentence clicked by the user', async () => {

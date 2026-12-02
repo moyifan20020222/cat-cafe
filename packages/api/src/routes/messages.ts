@@ -166,6 +166,7 @@ interface StreamingHookLike {
 import { normalizeErrorMessage } from '../utils/normalize-error.js';
 import { emitQueueUpdated, enrichQueueEntries } from '../utils/queue-enrichment.js';
 import { resolveStrictUserId, resolveUserId } from '../utils/request-identity.js';
+import { handleQuestionAnswer, registerQuestionStateRoute } from './bound-questions.js';
 import { buildGameSeats, parseGameCommand, sanitizeCatIds } from './game-command-interceptor.js';
 import type { HoldBallCancelDeps } from './hold-ball-cancel.js';
 import { cancelPendingHoldsForThread } from './hold-ball-cancel.js';
@@ -245,6 +246,10 @@ export interface MessagesRoutesOptions {
   invocationRecordStore?: IInvocationRecordStore;
   /** Durable per-child lifecycle truth used to bridge tracker/draft handoff gaps. */
   turnExecutionStore?: Pick<ITurnExecutionStore, 'get' | 'listByParent'>;
+  sessionChainStore?: Pick<
+    import('../domains/cats/services/stores/ports/SessionChainStore.js').ISessionChainStore,
+    'getActive'
+  >;
 
   summaryStore?: ISummaryStore;
   /** #80: Streaming draft store for F5 recovery */
@@ -485,6 +490,7 @@ export function shouldMarkDecisionNotification(content: string): boolean {
 }
 
 export const messagesRoutes: FastifyPluginAsync<MessagesRoutesOptions> = async (app, opts) => {
+  registerQuestionStateRoute(app, opts);
   const uploadDir = getDefaultUploadDir(opts.uploadDir ?? process.env.UPLOAD_DIR);
   const turnExecutionStore = opts.turnExecutionStore;
 
@@ -615,6 +621,10 @@ export const messagesRoutes: FastifyPluginAsync<MessagesRoutesOptions> = async (
 
   // POST /api/messages - 发送消息（WebSocket 广播）
   app.post('/api/messages', async (request, reply) => {
+    if (request.body && typeof request.body === 'object' && 'questionAnswer' in request.body) {
+      await handleQuestionAnswer(request, reply, opts);
+      return;
+    }
     let content: string;
     let legacyUserId: string | undefined;
     let threadId: string | undefined;

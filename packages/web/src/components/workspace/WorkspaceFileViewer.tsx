@@ -9,6 +9,7 @@ import { FileContentRenderer } from './FileContentRenderer';
 import { FileIcon } from './FileIcons';
 import { type MarkdownSelectionAction, useMarkdownSelectionAction } from './useMarkdownSelectionAction';
 import { useWorkspaceListenMode } from './useWorkspaceListenMode';
+import { WorkspaceCurationButton } from './WorkspaceCurationButton';
 import { WorkspaceToolbarButton as ToolbarBtn } from './WorkspaceToolbarButton';
 
 interface WorkspaceFileViewerProps {
@@ -214,6 +215,19 @@ export function WorkspaceFileViewer({
             )}
           </div>
           <div className="flex shrink-0 items-center gap-1">
+            {worktreeId &&
+              openFilePath &&
+              !editMode &&
+              !file.truncated &&
+              !file.binary &&
+              /^[a-f0-9]{64}$/.test(file.sha256) && (
+                <WorkspaceCurationButton
+                  key={`${worktreeId}:${openFilePath}:${file.sha256}`}
+                  worktreeId={worktreeId}
+                  path={openFilePath}
+                  sha256={file.sha256}
+                />
+              )}
             {isMarkdown && !editMode && (
               <ToolbarBtn
                 active={markdownRendered}

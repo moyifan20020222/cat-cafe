@@ -1428,6 +1428,44 @@ export const createRichBlockInputSchema = {
     .describe('Target thread ID. Required for agent-key auth because persistent MCP has no invocation thread.'),
 };
 
+export const requestUserInputSchema = {
+  clientQuestionId: z
+    .string()
+    .min(1)
+    .max(100)
+    .describe('Stable question key within this invocation; reuse exactly on retry.'),
+  question: z.string().trim().min(1).max(1000).describe('The missing input the task owner needs from the user.'),
+  description: z
+    .string()
+    .trim()
+    .max(3000)
+    .optional()
+    .describe('Context explaining why the input changes the next step.'),
+  options: z
+    .array(
+      z.object({
+        id: z.string().min(1).max(100),
+        label: z.string().min(1).max(300),
+        description: z.string().max(1000).optional(),
+      }),
+    )
+    .min(1)
+    .max(20),
+  allowMultiple: z.boolean().optional(),
+  maxSelect: z.number().int().min(1).max(20).optional(),
+};
+
+export async function handleRequestUserInput(input: {
+  clientQuestionId: string;
+  question: string;
+  description?: string;
+  options: Array<{ id: string; label: string; description?: string }>;
+  allowMultiple?: boolean;
+  maxSelect?: number;
+}): Promise<ToolResult> {
+  return callbackPost('/api/callbacks/request-user-input', input, { enableOutbox: true });
+}
+
 /**
  * #84: Route A → Route B fallback for rich block creation.
  *
@@ -1458,6 +1496,7 @@ export async function handleCreateRichBlock(input: {
   if (!isValidRichBlock(parsed)) {
     return errorResult('Invalid rich block: block does not match required fields for its kind');
   }
+  if ('question' in parsed) return errorResult('Question bindings are server-owned. Use request_user_input.');
   const block = parsed;
   const hasInvocationCreds = getInvocationAuthSignal().hasFullCredentials;
   const hasAgentKeyCreds = !!(
@@ -3299,6 +3338,28 @@ export const callbackTools = [
     governance: {
       implementationExport: 'handleCreateTask',
       resourceFamily: 'task-workflow',
+      action: 'create',
+      authority: 'callback-owner',
+      risk: { level: 'write', openWorld: false },
+      runtimeProfiles: ['full'],
+    },
+  }),
+  defineTool({
+    name: 'cat_cafe_request_user_input',
+    description:
+      'Ask the user for missing task input as a persistent question bound to this task owner and Thread. ' +
+      'Use when user input is needed to choose or unblock the next step; first use available context. ' +
+      'Only the user-task leader may ask. A delegated worker returns missing information and partial results to its caller. ' +
+      'Input: stable clientQuestionId, question and concise options; the user can also provide free text. ' +
+      'Output: durable messageId/blockId/question reference, then end the turn and wait for a new user answer invocation. ' +
+      'The answer returns to the asking Agent; it decides whether to continue itself or use multi_mention continueFrom for a worker. ' +
+      'Do not poll or fabricate an answer, expand permissions, or create a normal rich block with question metadata. ' +
+      'Reuse clientQuestionId with identical input on retry; different content conflicts. This is clarification, not authorization approval.',
+    inputSchema: requestUserInputSchema,
+    handler: handleRequestUserInput,
+    governance: {
+      implementationExport: 'handleRequestUserInput',
+      resourceFamily: 'artifact-surface',
       action: 'create',
       authority: 'callback-owner',
       risk: { level: 'write', openWorld: false },

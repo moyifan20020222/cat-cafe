@@ -12,6 +12,11 @@ import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { getCatEffort, isCatAvailable } from '../config/cat-config-loader.js';
 import { getCatModel } from '../config/cat-models.js';
+import {
+  type CodexReasoningCapabilities,
+  resolveCodexReasoningCapabilities,
+  resolveCodexReasoningLevels,
+} from '../config/codex-model-catalog.js';
 import type { IThreadStore, Thread } from '../domains/cats/services/stores/ports/ThreadStore.js';
 import { canAccessThread, isSharedDefaultThread } from '../domains/guides/guide-state-access.js';
 import { resolveHeaderUserId } from '../utils/request-identity.js';
@@ -24,6 +29,8 @@ type EffortThreadStore = Pick<IThreadStore, 'get' | 'getMemberEffort' | 'getMemb
 
 export interface ThreadMemberEffortRouteOptions {
   threadStore: EffortThreadStore;
+  resolveReasoningLevels?: typeof resolveCodexReasoningLevels;
+  resolveReasoningCapabilities?: typeof resolveCodexReasoningCapabilities;
 }
 
 function getParticipantIds(thread: Pick<Thread, 'participants'>): Set<string> {
@@ -34,19 +41,30 @@ function buildEffortRow(
   catId: string,
   rawOverride: CliEffortPreset | null | undefined,
   participants: ReadonlySet<string>,
+  capability?: CodexReasoningCapabilities,
 ): ThreadMemberEffortRow | null {
   const config = catRegistry.tryGet(catId)?.config;
   if (!config || !isCatAvailable(catId)) return null;
 
   const effectiveModel = getCatModel(catId);
-  const options = getCliEffortOptionsForProvider(config.clientId, effectiveModel);
+  const discoveredLevels = capability?.levels;
+  const options = getCliEffortOptionsForProvider(config.clientId, effectiveModel, discoveredLevels);
   if (!options) return null;
 
   const inherited = getCatEffort(catId, undefined, config.clientId, effectiveModel);
-  const resolution = resolveCliEffortOverride(config.clientId, effectiveModel, inherited, rawOverride);
+  const resolution = resolveCliEffortOverride(
+    config.clientId,
+    effectiveModel,
+    inherited,
+    rawOverride,
+    config.clientId === 'openai' ? (capability?.freshness === 'fresh' ? discoveredLevels : null) : discoveredLevels,
+  );
   return {
     catId: createCatId(catId),
     displayName: config.displayName,
+    model: effectiveModel,
+    optionsSource: discoveredLevels === undefined ? 'maintained-presets' : 'codex-cli',
+    ...(capability ? { optionsFreshness: capability.freshness } : {}),
     options,
     override: rawOverride ?? null,
     inherited,
@@ -64,6 +82,18 @@ function sortRows(rows: ThreadMemberEffortRow[]): ThreadMemberEffortRow[] {
 
 export const threadMemberEffortRoutes: FastifyPluginAsync<ThreadMemberEffortRouteOptions> = async (app, opts) => {
   const { threadStore } = opts;
+  const resolveCapabilities =
+    opts.resolveReasoningCapabilities ??
+    (opts.resolveReasoningLevels
+      ? async (model: string) => {
+          const levels = await opts.resolveReasoningLevels!(model);
+          return { levels, freshness: levels === undefined ? ('fallback' as const) : ('fresh' as const) };
+        }
+      : resolveCodexReasoningCapabilities);
+  const levelsForCat = (catId: string) =>
+    catRegistry.tryGet(catId)?.config.clientId === 'openai'
+      ? resolveCapabilities(getCatModel(catId))
+      : Promise.resolve(undefined);
 
   async function requireThread(request: FastifyRequest, id: string, reply: FastifyReply) {
     const userId = resolveHeaderUserId(request);
@@ -93,12 +123,14 @@ export const threadMemberEffortRoutes: FastifyPluginAsync<ThreadMemberEffortRout
 
     const overrides = await threadStore.getMemberEfforts(request.params.id, access.userId);
     const participants = getParticipantIds(access.thread);
-    const members = sortRows(
+    const rows = await Promise.all(
       catRegistry
         .getAllIds()
-        .map((catId) => buildEffortRow(String(catId), overrides[catId], participants))
-        .filter((row): row is ThreadMemberEffortRow => row !== null),
+        .map(async (catId) =>
+          buildEffortRow(String(catId), overrides[catId], participants, await levelsForCat(String(catId))),
+        ),
     );
+    const members = sortRows(rows.filter((row): row is ThreadMemberEffortRow => row !== null));
     return { threadId: request.params.id, members };
   });
 
@@ -118,18 +150,25 @@ export const threadMemberEffortRoutes: FastifyPluginAsync<ThreadMemberEffortRout
       const catId = createCatId(String(catResult.data));
       const config = catRegistry.tryGet(catId)?.config;
       const effectiveModel = config ? getCatModel(catId) : null;
-      const options = config ? getCliEffortOptionsForProvider(config.clientId, effectiveModel) : null;
+      const capability = await levelsForCat(catId);
+      const discoveredLevels = capability?.levels;
+      const options = config ? getCliEffortOptionsForProvider(config.clientId, effectiveModel, discoveredLevels) : null;
       if (!config || !isCatAvailable(catId) || !options) {
         reply.status(400);
         return { error: 'Cat does not support effort overrides' };
       }
       if (parsed.data.effort !== null && !options.includes(parsed.data.effort)) {
         reply.status(400);
-        return { error: 'Effort is not supported by this cat model' };
+        return {
+          error:
+            capability && capability.freshness !== 'fresh'
+              ? 'Current CLI capabilities are unverified; refresh the catalog or choose an available suggestion'
+              : 'Effort is not supported by this cat model',
+        };
       }
 
       await threadStore.updateMemberEffort(request.params.id, catId, parsed.data.effort);
-      const row = buildEffortRow(catId, parsed.data.effort, getParticipantIds(access.thread));
+      const row = buildEffortRow(catId, parsed.data.effort, getParticipantIds(access.thread), capability);
       if (!row) {
         reply.status(400);
         return { error: 'Cat does not support effort overrides' };

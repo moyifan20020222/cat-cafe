@@ -1,3 +1,6 @@
+// @invariant Codex effort overrides follow exact CLI model capabilities and retain compatible inheritance.
+// @covers packages/shared/src/cli-effort.ts
+// @mutation packages/shared/src/cli-effort.ts :: if (provider === 'openai' && discoveredLevels != null) { :: if (false) {
 import { describe, expect, it } from 'vitest';
 import {
   getCliEffortOptionsForProvider,
@@ -9,6 +12,31 @@ import {
 } from '../cli-effort.js';
 
 describe('CLI effort capabilities', () => {
+  it('uses model catalog reasoning levels over maintained OpenAI presets', () => {
+    const levels = ['low', 'high', 'max', 'ultra'];
+    expect(getCliEffortOptionsForProvider('openai', 'gpt-6.2-astra', levels)).toEqual(levels);
+    expect(resolveCliEffortOverride('openai', 'gpt-6.2-astra', 'high', 'ultra', levels)).toEqual({
+      effective: 'ultra',
+      source: 'thread_override',
+      compatibility: 'compatible',
+    });
+    expect(resolveCliEffortOverride('openai', 'gpt-6.2-astra', 'high', 'medium', levels).compatibility).toBe(
+      'incompatible',
+    );
+    expect(getCliEffortOptionsForProvider('openai', 'gpt-6.2-astra', ['none', 'minimal', 'low'])).toEqual([
+      'none',
+      'minimal',
+      'low',
+    ]);
+    expect(getCliEffortOptionsForProvider('openai', 'gpt-6.2-astra', [])).toEqual([]);
+    expect(getCliEffortOptionsForProvider('openai', 'gpt-6.2-astra')).toEqual(['low', 'medium', 'high', 'xhigh']);
+    expect(getCliEffortOptionsForProvider('anthropic', 'claude-opus-4-6', ['none'])).toEqual([
+      'low',
+      'medium',
+      'high',
+      'max',
+    ]);
+  });
   it('exposes max and ultra only for GPT-5.6 OpenAI models', () => {
     expect(getCliEffortOptionsForProvider('openai', 'gpt-5.6-sol')).toEqual([
       'low',
@@ -122,6 +150,18 @@ describe('CLI effort capabilities', () => {
       resolveCliEffortOverride('openai', 'gpt-5.6-sol', 'turbo-native' as never, 'future-thread-value' as never),
     ).toEqual({
       effective: 'turbo-native',
+      source: 'inherited',
+      compatibility: 'incompatible',
+    });
+  });
+  it('preserves the selected Codex override when current model capabilities are unverified', () => {
+    expect(resolveCliEffortOverride('openai', 'gpt-6.2-astra', 'xhigh', 'ultra', null)).toEqual({
+      effective: 'ultra',
+      source: 'thread_override',
+      compatibility: 'unknown',
+    });
+    expect(resolveCliEffortOverride('openai', 'gpt-6.2-astra', 'xhigh', 'ultra', ['low', 'high'])).toEqual({
+      effective: 'xhigh',
       source: 'inherited',
       compatibility: 'incompatible',
     });

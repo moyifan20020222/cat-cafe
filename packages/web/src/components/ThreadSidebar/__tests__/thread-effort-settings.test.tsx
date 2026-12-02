@@ -11,6 +11,8 @@ const members = [
   {
     catId: 'codex-sol',
     displayName: '小太阳·砚砚',
+    model: 'gpt-6.2-sol',
+    optionsSource: 'codex-cli',
     options: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'],
     override: null,
     inherited: 'xhigh',
@@ -64,6 +66,30 @@ describe('F262 ThreadEffortSettings', () => {
       root.render(<ThreadEffortSettingsContent threadId="thread-262" />);
     });
   }
+  it('shows cached capability provenance without calling a retained override unsupported', async () => {
+    vi.mocked(apiFetch).mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          members: [
+            {
+              ...members[0],
+              options: ['low', 'high'],
+              optionsFreshness: 'stale',
+              override: 'ultra',
+              effective: 'ultra',
+              compatibility: 'unknown',
+            },
+          ],
+        }),
+        { status: 200 },
+      ),
+    );
+    render();
+    await flush();
+    expect(container.textContent).toContain('上次缓存');
+    expect(container.textContent).toContain('继续按已选 ultra 提交');
+    expect(container.textContent).not.toContain('当前模型不支持 ultra');
+  });
 
   it('loads on mount and renders participants before other effort-capable cats', async () => {
     vi.mocked(apiFetch).mockResolvedValueOnce(
@@ -79,6 +105,8 @@ describe('F262 ThreadEffortSettings', () => {
     const solSelect = container.querySelector<HTMLSelectElement>('select[data-cat-id="codex-sol"]');
     expect(solSelect?.value).toBe('');
     expect(solSelect?.textContent).toContain('继承（xhigh）');
+    expect(container.textContent).toContain('gpt-6.2-sol');
+    expect(container.textContent).toContain('可选强度来自本机 Codex CLI 目录');
   });
 
   it('saves immediately and keeps the selected override on success', async () => {

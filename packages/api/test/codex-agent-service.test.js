@@ -1918,6 +1918,7 @@ describe('CodexAgentService Tests (CLI mode)', { concurrency: false }, () => {
       spawnFn,
       catId: 'runtime-sol',
       model: 'gpt-5.6-sol',
+      resolveReasoningLevels: async () => undefined,
     });
 
     const promise = collect(service.invoke('hello', { reasoningEffortOverride: 'ultra' }));
@@ -1939,6 +1940,7 @@ describe('CodexAgentService Tests (CLI mode)', { concurrency: false }, () => {
       spawnFn,
       catId: 'runtime-codex',
       model: 'gpt-5.4',
+      resolveReasoningLevels: async () => undefined,
     });
 
     const promise = collect(service.invoke('hello', { reasoningEffortOverride: 'ultra' }));
@@ -1948,6 +1950,44 @@ describe('CodexAgentService Tests (CLI mode)', { concurrency: false }, () => {
     const args = spawnFn.mock.calls[0].arguments[1];
     assert.ok(args.includes('model_reasoning_effort="xhigh"'));
     assert.ok(!args.includes('model_reasoning_effort="ultra"'));
+  });
+
+  test('respects discovered reasoning capabilities and keeps the chosen value above raw CLI args', async () => {
+    const proc = createMockProcess();
+    const spawnFn = createMockSpawnFn(proc);
+    const service = new CodexAgentService({
+      l0CompilerFn: fakeL0Compiler,
+      spawnFn,
+      catId: 'runtime-codex',
+      model: 'gpt-6.2-astra',
+      resolveReasoningLevels: async (model) => (model === 'gpt-6.2-astra' ? ['low', 'high', 'ultra'] : undefined),
+    });
+    const promise = collect(
+      service.invoke('hello', {
+        reasoningEffortOverride: 'ultra',
+        cliConfigArgs: ['--config model_reasoning_effort="low"', '-c=model_reasoning_effort="medium"'],
+      }),
+    );
+    emitCodexEvents(proc, [{ type: 'thread.started', thread_id: 't-new-model-effort' }]);
+    await promise;
+    const args = spawnFn.mock.calls[0].arguments[1];
+    assert.ok(args.includes('model_reasoning_effort="ultra"'));
+    assert.equal(args.filter((arg) => arg.includes('model_reasoning_effort=')).length, 1);
+  });
+  test('preserves selected reasoning effort when CLI discovery is unavailable', async () => {
+    const proc = createMockProcess();
+    const spawnFn = createMockSpawnFn(proc);
+    const service = new CodexAgentService({
+      l0CompilerFn: fakeL0Compiler,
+      spawnFn,
+      catId: 'runtime-codex',
+      model: 'gpt-6.2-astra',
+      resolveReasoningLevels: async () => undefined,
+    });
+    const promise = collect(service.invoke('hello', { reasoningEffortOverride: 'ultra' }));
+    emitCodexEvents(proc, [{ type: 'thread.started', thread_id: 't-unverified-effort' }]);
+    await promise;
+    assert.ok(spawnFn.mock.calls[0].arguments[1].includes('model_reasoning_effort="ultra"'));
   });
 
   test('F291 maps requested Standard/Fast speed to reserved Codex exec config', async () => {
@@ -2204,8 +2244,8 @@ describe('CodexAgentService Tests (CLI mode)', { concurrency: false }, () => {
       'free-form args must not replace the invocation-owned compaction limit',
     );
     assert.ok(
-      args.includes('model_reasoning_effort="low"'),
-      'ordinary user-configurable Codex preferences must retain their existing precedence',
+      args.includes('model_reasoning_effort="xhigh"'),
+      'the structured effort field must stay authoritative above extra CLI args',
     );
     assert.ok(
       args.includes('model_provider="custom"'),

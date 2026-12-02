@@ -4,6 +4,8 @@
 // @covers packages/web/src/components/workspace/CurationSuggestionPanel.tsx
 // @covers packages/web/src/components/workspace/useKnowledgeCurationCandidates.ts
 // @covers packages/web/src/components/workspace/useKnowledgeCurationSubmission.ts
+// @covers packages/web/src/components/workspace/WorkspaceCurationButton.tsx
+// @covers packages/web/src/components/workspace/WorkspaceFileViewer.tsx
 // @covers packages/web/src/components/memory/MemoryNav.tsx
 // @mutation packages/web/src/components/workspace/useKnowledgeCurationCandidates.ts :: !isCurationRevision(item.revision) :: false
 import { act, StrictMode } from 'react';
@@ -11,6 +13,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MemoryNav } from '../../memory/MemoryNav';
 import { KnowledgeFeed } from '../KnowledgeFeed';
+import { WorkspaceCurationButton } from '../WorkspaceCurationButton';
 
 const mocks = vi.hoisted(() => ({
   apiFetch: vi.fn(),
@@ -149,6 +152,103 @@ describe('Knowledge curation entry', () => {
     await click('查看原始内容');
     expect(container.textContent).toContain(candidate.content);
     expect(container.textContent).toContain(candidate.source);
+  });
+
+  it('curates a server-verified workspace document with separate trigger and execution requirements', async () => {
+    const workspaceDocument = {
+      ...candidate,
+      id: 'workspace-document',
+      source: 'workspace:fixture:docs/guide.md',
+      workspaceSource: { worktreeId: 'fixture', path: 'docs/guide.md' },
+    };
+    const original = mocks.apiFetch.getMockImplementation();
+    if (!original) throw new Error('Expected API mock');
+    mocks.apiFetch.mockImplementation((path: string, init?: RequestInit) => {
+      if (path === '/api/knowledge/curation-workspace-source') {
+        return Promise.resolve(response({ ownerScopeKey: mocks.ownerScopeKey, candidate: workspaceDocument }));
+      }
+      if (path === '/api/knowledge/curation-context') {
+        return Promise.resolve(
+          response({
+            prompt: '整理文档：触发条件与执行内容',
+            ownerScopeKey: mocks.ownerScopeKey,
+            sources: [
+              {
+                id: workspaceDocument.id,
+                revision: workspaceDocument.revision,
+                source: workspaceDocument.source,
+                summary: '服务端确认的来源摘要',
+                truncated: false,
+              },
+            ],
+          }),
+        );
+      }
+      return original(path, init);
+    });
+    await act(async () => {
+      root.render(<WorkspaceCurationButton worktreeId="fixture" path="docs/guide.md" sha256={'a'.repeat(64)} />);
+    });
+    await click('交给 Agent 整理');
+    expect(document.body.textContent).toContain('触发条件');
+    expect(document.body.textContent).toContain('执行内容');
+    expect(requestBodies('/api/knowledge/curation-workspace-source')).toEqual([
+      { worktreeId: 'fixture', path: 'docs/guide.md', expectedSha256: 'a'.repeat(64) },
+    ]);
+    await prepareAndSubmit();
+    expect(requestBodies('/api/knowledge/curation-context')).toEqual([
+      {
+        outputKind: 'method',
+        workspaceSource: { ...workspaceDocument.workspaceSource, revision: workspaceDocument.revision },
+      },
+      {
+        outputKind: 'method',
+        workspaceSource: { ...workspaceDocument.workspaceSource, revision: workspaceDocument.revision },
+      },
+    ]);
+    expect(requestBodies('/api/messages')[0].content).toBe('整理文档：触发条件与执行内容');
+  });
+
+  it('shows a stale workspace source error before opening a curation dialog or creating a Thread', async () => {
+    mocks.apiFetch.mockResolvedValue(response({ error: 'Document changed; reload the file' }, 409));
+    await act(async () => {
+      root.render(<WorkspaceCurationButton worktreeId="fixture" path="docs/guide.md" sha256={'a'.repeat(64)} />);
+    });
+    await click('交给 Agent 整理');
+    expect(document.body.textContent).toContain('Document changed');
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(requestBodies('/api/threads')).toHaveLength(0);
+  });
+
+  it('rejects a workspace preview from a changed authenticated owner before creating a Thread', async () => {
+    const workspaceDocument = { ...candidate, workspaceSource: { worktreeId: 'fixture', path: 'docs/guide.md' } };
+    mocks.apiFetch.mockImplementation((path: string) => {
+      if (path === '/api/knowledge/curation-workspace-source') {
+        return Promise.resolve(response({ ownerScopeKey: mocks.ownerScopeKey, candidate: workspaceDocument }));
+      }
+      return Promise.resolve(
+        response({
+          ownerScopeKey: 'b'.repeat(64),
+          prompt: 'Other owner task',
+          sources: [
+            {
+              id: candidate.id,
+              revision: candidate.revision,
+              source: candidate.source,
+              summary: 'Source',
+              truncated: false,
+            },
+          ],
+        }),
+      );
+    });
+    await act(async () => {
+      root.render(<WorkspaceCurationButton worktreeId="fixture" path="docs/guide.md" sha256={'a'.repeat(64)} />);
+    });
+    await click('交给 Agent 整理');
+    await click('预览整理任务');
+    expect(document.body.textContent).toContain('当前账号已变化');
+    expect(requestBodies('/api/threads')).toHaveLength(0);
   });
 
   it('prepares a draft and launches a normal Thread/message for the selected Agent', async () => {

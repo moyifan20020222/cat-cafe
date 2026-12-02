@@ -88,14 +88,18 @@ async function prepareContext(input: SubmissionInput): Promise<PreparedCurationC
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
-      markerIds: [input.candidate.id],
       outputKind: input.outputKind,
-      sourceRevisions: { [input.candidate.id]: input.candidate.revision },
+      ...(input.candidate.workspaceSource
+        ? { workspaceSource: { ...input.candidate.workspaceSource, revision: input.candidate.revision } }
+        : { markerIds: [input.candidate.id], sourceRevisions: { [input.candidate.id]: input.candidate.revision } }),
       ...(input.instructions.trim() ? { instructions: input.instructions.trim() } : {}),
     }),
   });
   if (!response.ok) throw await curationApiError(response, '无法读取整理来源，请重新选择资料');
   const context = (await response.json()) as PreparedCurationContext;
+  if (input.candidate.workspaceSource && context.ownerScopeKey !== input.ownerScopeKey) {
+    throw new Error('当前账号已变化，请重新打开文档整理入口');
+  }
   const source = context.sources?.[0];
   if (
     typeof context.prompt !== 'string' ||
@@ -238,6 +242,7 @@ export function useKnowledgeCurationSubmission(input: SubmissionInput) {
   const signature = JSON.stringify([
     input.candidate.id,
     input.candidate.revision,
+    input.candidate.workspaceSource,
     input.catId,
     input.outputKind,
     input.instructions,

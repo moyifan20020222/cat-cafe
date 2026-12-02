@@ -159,9 +159,15 @@ function assertCustodyIdentity(custody: QueuedMessageCustody): void {
   if (custody.strictSessionContinuation) {
     const continuation = custody.strictSessionContinuation;
     if (
-      custody.source !== 'agent' ||
-      custody.sourceCategory !== 'a2a' ||
+      !(
+        (custody.source === 'agent' && custody.sourceCategory === 'a2a') ||
+        (custody.source === 'user' &&
+          custody.sourceCategory === undefined &&
+          custody.ownerAuthProvenance === 'strict' &&
+          !!continuation.sourceParentInvocationId)
+      ) ||
       custody.allTargetCats.length !== 1 ||
+      custody.allTargetCats[0] !== continuation.catId ||
       !continuation.sourceInvocationId ||
       !continuation.catId ||
       !continuation.managedSessionId ||

@@ -704,6 +704,7 @@ export function HubCatEditor({ cat, draft, existingCats, hasDossier, open, onClo
             onChange={patchForm}
           />
           <AdvancedRuntimeSection
+            codexModelCatalog={codexModelCatalog}
             cat={cat}
             form={form}
             strategyForm={strategyForm}

@@ -17,6 +17,7 @@ import {
   messageBundleItemIdentity,
 } from '@cat-cafe/shared';
 import { z } from 'zod';
+import { questionAnswerSchema } from './bound-questions.js';
 
 const boundedBundleId = z.string().trim().min(1).max(128);
 const MESSAGE_BUNDLE_MAX_TARGET_CATS = 10;
@@ -81,6 +82,7 @@ export const sendMessageSchema = z
     threadId: z.string().min(1).max(100).optional(),
     /** Client-provided idempotency key (UUID). Optional — server generates one if absent. */
     idempotencyKey: z.string().uuid().optional(),
+    questionAnswer: questionAnswerSchema.optional(),
     /** F35: Message visibility. Default 'public'. 'whisper' requires whisperTo. */
     visibility: z.enum(['public', 'whisper']).optional(),
     /** F35: Whisper recipients. Required when visibility='whisper'. */
@@ -98,7 +100,8 @@ export const sendMessageSchema = z
     if (
       data.content.trim().length === 0 &&
       (data.contextAttachments?.length ?? 0) === 0 &&
-      data.messageBundle === undefined
+      data.messageBundle === undefined &&
+      data.questionAnswer === undefined
     ) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,

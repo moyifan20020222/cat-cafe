@@ -1,11 +1,45 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-const { createCodexModelCatalogService, parseCodexModelCatalog } = await import(
-  '../dist/config/codex-model-catalog.js'
-);
+const {
+  createCodexModelCatalogService,
+  parseCodexModelCatalog,
+  findCodexReasoningLevels,
+  projectCodexReasoningCapabilities,
+} = await import('../dist/config/codex-model-catalog.js');
 
 describe('Codex model catalog', () => {
+  it('keeps current, cached, unavailable and unknown-model capability provenance distinct', () => {
+    const catalog = {
+      provider: 'codex',
+      source: 'codex-cli',
+      freshness: 'fresh',
+      models: [{ slug: 'gpt-6.2-astra', supportedReasoningLevels: ['low', 'high', 'ultra'] }],
+    };
+    assert.equal(projectCodexReasoningCapabilities(catalog, 'gpt-6.2-astra').freshness, 'fresh');
+    assert.equal(
+      projectCodexReasoningCapabilities({ ...catalog, freshness: 'stale' }, 'gpt-6.2-astra').freshness,
+      'stale',
+    );
+    assert.equal(projectCodexReasoningCapabilities(catalog, 'future-model').freshness, 'unknown-model');
+    assert.equal(
+      projectCodexReasoningCapabilities({ ...catalog, source: 'template-fallback' }, 'gpt-6.2-astra').freshness,
+      'fallback',
+    );
+  });
+  it('looks up exact normalized model reasoning metadata without guessing a newer family', () => {
+    const catalog = {
+      source: 'codex-cli',
+      models: [
+        { slug: 'gpt-6.2-astra', supportedReasoningLevels: ['low', 'high', 'ultra'] },
+        { slug: 'no-effort', supportedReasoningLevels: [] },
+      ],
+    };
+    assert.deepEqual(findCodexReasoningLevels(catalog, 'OpenAI/GPT-6.2-ASTRA'), ['low', 'high', 'ultra']);
+    assert.deepEqual(findCodexReasoningLevels(catalog, 'no-effort'), []);
+    assert.equal(findCodexReasoningLevels(catalog, 'gpt-6.3-astra'), undefined);
+    assert.equal(findCodexReasoningLevels({ ...catalog, source: 'template-fallback' }, 'gpt-6.2-astra'), undefined);
+  });
   it('projects only safe model fields and excludes hidden or unsupported models', () => {
     const parsed = parseCodexModelCatalog({
       models: [

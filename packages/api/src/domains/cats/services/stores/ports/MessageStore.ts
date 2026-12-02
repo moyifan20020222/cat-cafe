@@ -250,6 +250,17 @@ export interface StoredMessage {
       coordinationKey: 'minted-active-root' | 'minted-terminal-root' | 'action-active-root';
     };
     targetCats?: string[];
+    /** Server-owned, immutable canonical answer receipt. Queue custody owns its delivery. */
+    questionAnswer?: {
+      questionId: string;
+      version: 1;
+      messageId: string;
+      blockId: string;
+      selectedIds: string[];
+      text?: string;
+    };
+    /** Actual source Session pinned when the owner asked, never accepted from a client. */
+    questionSourceSession?: import('@cat-cafe/shared').StrictSessionContinuationRef;
     /** F294: refs-only durable carrier; target message id remains the Bundle identity. */
     messageBundle?: MessageBundleCarrierV1;
     /** F292: Host-authored provenance for a data-only meeting artifact queued to a cat. */

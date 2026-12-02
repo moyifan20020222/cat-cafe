@@ -54,6 +54,8 @@ export interface TurnExecutionSessionBinding {
 
 export interface StrictSessionContinuationRef {
   sourceInvocationId: string;
+  /** Bound user questions also retain their original task owner for launch-time cancellation checks. */
+  sourceParentInvocationId?: string;
   catId: CatId;
   managedSessionId: string;
   runtimeSessionId: string;

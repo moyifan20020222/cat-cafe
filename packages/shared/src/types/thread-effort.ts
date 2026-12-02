@@ -9,6 +9,9 @@ import type { CatId } from './ids.js';
 export interface ThreadMemberEffortRow {
   catId: CatId;
   displayName: string;
+  model?: string;
+  optionsSource?: 'codex-cli' | 'maintained-presets';
+  optionsFreshness?: 'fresh' | 'stale' | 'fallback' | 'unknown-model';
   options: readonly CliEffortPreset[];
   override: CliEffortPreset | null;
   inherited: CliEffortValue;

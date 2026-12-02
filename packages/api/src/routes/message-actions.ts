@@ -226,6 +226,10 @@ export const messageActionsRoutes: FastifyPluginAsync<MessageActionsRoutesOption
       return { error: `Block ${blockId} is not interactive (kind: ${block.kind})` };
     }
 
+    if (block.question) {
+      return reply.status(409).send({ error: 'Bound questions must be answered through the question answer API' });
+    }
+
     // Merge patch into block
     const mutable = block as unknown as Record<string, unknown>;
     if (disabled !== undefined) mutable.disabled = disabled;

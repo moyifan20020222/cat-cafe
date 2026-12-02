@@ -20,6 +20,7 @@ import { InteractiveBlockGroup } from './InteractiveBlockGroup';
 import { MediaGalleryBlock } from './MediaGalleryBlock';
 import { PersonMemoryProposalCard } from './PersonMemoryProposalCard';
 import { isProposalCardBlock, ProposalCard } from './ProposalCard';
+import { QuestionBlock } from './QuestionBlock';
 import { RichBlockForwardButton } from './RichBlockForwardButton';
 import { isScheduleMutationProposalCardBlock, ScheduleMutationProposalCard } from './ScheduleMutationProposalCard';
 
@@ -61,6 +62,7 @@ function RichBlockRenderer({
   block,
   catId,
   messageId,
+  sourceThreadId,
   messageSource,
   confirmations,
   sendContext,
@@ -68,6 +70,7 @@ function RichBlockRenderer({
   block: RichBlock;
   catId?: string;
   messageId?: string;
+  sourceThreadId?: string;
   messageSource?: ConnectorSource;
   confirmations?: CardConfirmationEntry[];
   /** F229 Bug 2 fix: propagated to InteractiveBlock to tag interactive-send events */
@@ -92,6 +95,7 @@ function RichBlockRenderer({
     case 'audio':
       return <AudioBlock block={block} catId={catId} />;
     case 'interactive':
+      if (block.question) return <QuestionBlock block={block} messageId={messageId} threadId={sourceThreadId} />;
       return <InteractiveBlock block={block} messageId={messageId} sendContext={sendContext} />;
     case 'html_widget':
       return <HtmlWidgetBlock block={block} />;
@@ -149,7 +153,7 @@ function findConsecutiveRuns(blocks: RichBlock[]): RichInteractiveBlock[][] {
   const runs: RichInteractiveBlock[][] = [];
   let current: RichInteractiveBlock[] = [];
   for (const block of blocks) {
-    if (block.kind === 'interactive' && !block.groupId) {
+    if (block.kind === 'interactive' && !block.question && !block.groupId) {
       current.push(block);
     } else {
       if (current.length > 0) {
@@ -189,7 +193,7 @@ function groupBlocks(blocks: RichBlock[]): ResultItem[] {
   // Pass 1: collect explicit groups
   for (let i = 0; i < blocks.length; i++) {
     const block = blocks[i]!;
-    if (block.kind === 'interactive' && block.groupId) {
+    if (block.kind === 'interactive' && !block.question && block.groupId) {
       if (!groupMap.has(block.groupId)) {
         groupMap.set(block.groupId, []);
         groupFirstIdx.set(block.groupId, i);
@@ -202,7 +206,7 @@ function groupBlocks(blocks: RichBlock[]): ResultItem[] {
   const emittedGroups = new Set<string>();
   for (let i = 0; i < blocks.length; i++) {
     const block = blocks[i]!;
-    if (block.kind === 'interactive' && block.groupId) {
+    if (block.kind === 'interactive' && !block.question && block.groupId) {
       const gid = block.groupId;
       if (groupFirstIdx.get(gid) === i) {
         result.push({ grouped: true, groupId: gid, blocks: groupMap.get(gid)! });
@@ -286,6 +290,7 @@ export function RichBlocks({
                   block={item}
                   catId={catId}
                   messageId={messageId}
+                  sourceThreadId={sourceThreadId}
                   messageSource={messageSource}
                   confirmations={confirmations}
                   sendContext={sendContext}

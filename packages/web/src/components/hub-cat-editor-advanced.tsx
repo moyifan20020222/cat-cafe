@@ -1,6 +1,8 @@
 'use client';
 
+import { normalizeModelSlug } from '@cat-cafe/shared';
 import type { CatData } from '@/hooks/useCatData';
+import { type CodexModelCatalog, codexReasoningOptions } from '@/hooks/useCodexModelCatalog';
 import { TriangleAlertIcon } from './HubConfigIcons';
 import { HubSessionStrategyEditor } from './HubSessionStrategyEditor';
 import {
@@ -31,6 +33,7 @@ export function AdvancedRuntimeSection({
   showCodexSettings,
   codexSpeedVisible,
   codexFastSupported,
+  codexModelCatalog,
   onChange,
   onStrategyChange,
   onCodexChange,
@@ -47,6 +50,7 @@ export function AdvancedRuntimeSection({
   showCodexSettings: boolean;
   codexSpeedVisible?: boolean;
   codexFastSupported?: boolean;
+  codexModelCatalog?: CodexModelCatalog | null;
   onChange: (patch: FormPatch) => void;
   onStrategyChange: (patch: Partial<StrategyFormState>) => void;
   onCodexChange: (patch: Partial<CodexRuntimeSettings>) => void;
@@ -56,8 +60,14 @@ export function AdvancedRuntimeSection({
     approvalPolicy: 'on-request' as const,
     authMode: 'oauth' as const,
   };
-  const cliEffortOptions = getCliEffortOptionsForClient(form.clientId, form.defaultModel);
+  const cliEffortOptions =
+    form.clientId === 'openai'
+      ? codexReasoningOptions(codexModelCatalog ?? null, form.defaultModel)
+      : getCliEffortOptionsForClient(form.clientId, form.defaultModel);
   const cliExtensionsAvailable = usesCliTransport(form);
+  const hasCodexReasoningMetadata =
+    codexModelCatalog?.source === 'codex-cli' &&
+    codexModelCatalog.models.some((entry) => normalizeModelSlug(entry.slug) === normalizeModelSlug(form.defaultModel));
 
   return (
     <SectionCard
@@ -81,7 +91,8 @@ export function AdvancedRuntimeSection({
         {cliExtensionsAvailable && cliEffortOptions ? (
           <>
             <TextField
-              label="CLI Effort"
+              label="思考强度"
+              ariaLabel="CLI Effort"
               value={form.cliEffort}
               onChange={(value) => onChange({ cliEffort: value })}
               placeholder="留空使用 Client 默认值；也可输入原生值，例如 ultra"
@@ -89,8 +100,13 @@ export function AdvancedRuntimeSection({
               tone="success"
             />
             <p className="-mt-1 text-label leading-4 text-cafe-muted">
-              维护 preset：{cliEffortOptions.join(' / ')}。也可直接输入所选 CLI 支持的原生值；CLI
-              会返回其自身的校验错误。
+              {form.clientId === 'openai' && hasCodexReasoningMetadata
+                ? `型号 ${form.defaultModel} 的${codexModelCatalog?.freshness === 'stale' ? '缓存' : ''} CLI 目录档位：`
+                : '维护 preset：'}
+              {cliEffortOptions.join(' / ')}。也可直接输入所选 CLI 支持的原生值；CLI 会返回其自身的校验错误。
+            </p>
+            <p className="text-label leading-4 text-cafe-muted">
+              思考强度从下一次调用生效；对话内的单独设置优先。与速度档位独立。
             </p>
           </>
         ) : null}

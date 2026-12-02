@@ -152,6 +152,7 @@ import { emitQueueUpdated } from '../utils/queue-enrichment.js';
 import { getDefaultUploadDir } from '../utils/upload-paths.js';
 import { recordAnchorDrillEvent, recordAnchorPreviewEvent } from './anchor-event-log.js';
 import { recordAnchorFullDrill, recordAnchorReturned } from './anchor-telemetry.js';
+import { registerRequestUserInputRoute } from './bound-questions.js';
 import { enqueueA2ATargets, triggerA2AInvocation } from './callback-a2a-trigger.js';
 import {
   anchorPendingMention,
@@ -1139,6 +1140,7 @@ export const callbacksRoutes: FastifyPluginAsync<CallbackRoutesOptions> = async 
     ...(callbackAuthNotifier ? { notifier: callbackAuthNotifier } : {}),
     ...(agentKeyRegistry ? { agentKeyRegistry } : {}),
   });
+  registerRequestUserInputRoute(app, opts);
   if (threadStore && opts.sessionChainStore && opts.runtimeSessionStore) {
     registerCallbackRuntimeSessionRoutes(app, {
       threadStore,
@@ -5093,6 +5095,9 @@ export const callbacksRoutes: FastifyPluginAsync<CallbackRoutesOptions> = async 
   app.post('/api/callbacks/create-rich-block', async (request, reply) => {
     // #85 M2b: normalize block before Zod parse (type→kind, auto v:1)
     const rawBody = request.body as Record<string, unknown>;
+    if (rawBody?.block && typeof rawBody.block === 'object' && 'question' in rawBody.block) {
+      return reply.status(400).send({ error: 'Question binding is server-owned; use request-user-input' });
+    }
     if (rawBody && typeof rawBody === 'object' && rawBody.block) {
       normalizeRichBlock(rawBody.block);
     }

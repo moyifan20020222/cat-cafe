@@ -171,7 +171,11 @@ describe('HubCatEditor', () => {
     clientId: HubCatEditorFormState['clientId'],
     defaultModel = 'test-model',
     patch: Partial<HubCatEditorFormState> = {},
-    speed: { visible?: boolean; fastSupported?: boolean } = {},
+    speed: {
+      visible?: boolean;
+      fastSupported?: boolean;
+      catalog?: import('@/hooks/useCodexModelCatalog').CodexModelCatalog;
+    } = {},
   ) {
     const form: HubCatEditorFormState = {
       catId: `runtime-${clientId}`,
@@ -220,6 +224,7 @@ describe('HubCatEditor', () => {
           showCodexSettings: false,
           codexSpeedVisible: speed.visible ?? false,
           codexFastSupported: speed.fastSupported ?? false,
+          codexModelCatalog: speed.catalog,
           onChange,
           onStrategyChange: vi.fn(),
           onCodexChange: vi.fn(),
@@ -436,6 +441,30 @@ describe('HubCatEditor', () => {
 
     await changeField(input!, 'turbo-native');
     expect(onChange).toHaveBeenCalledWith({ cliEffort: 'turbo-native' });
+  });
+
+  it('renders independent reasoning choices from a newly discovered Codex model', async () => {
+    await renderAdvancedRuntimeSection(
+      'openai',
+      'gpt-6.2-astra',
+      {},
+      {
+        catalog: {
+          provider: 'codex',
+          source: 'codex-cli',
+          freshness: 'fresh',
+          models: [{ slug: 'gpt-6.2-astra', displayName: 'Astra', supportedReasoningLevels: ['low', 'high', 'ultra'] }],
+        },
+      },
+    );
+    const input = container.querySelector<HTMLInputElement>('input[aria-label="CLI Effort"]');
+    expect(input?.list?.options ? Array.from(input.list.options).map((option) => option.value) : []).toEqual([
+      'low',
+      'high',
+      'ultra',
+    ]);
+    expect(container.textContent).toContain('思考强度');
+    expect(container.textContent).toContain('gpt-6.2-astra 的 CLI 目录档位');
   });
 
   it('hides CLI-only extensions when the effective transport is ACP', async () => {

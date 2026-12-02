@@ -1,4 +1,5 @@
 import type { CatId, StrictSessionContinuationRef } from '@cat-cafe/shared';
+import type { IInvocationRecordStore } from '../../stores/ports/InvocationRecordStore.js';
 import type { ISessionChainStore } from '../../stores/ports/SessionChainStore.js';
 import type { ITurnExecutionStore } from '../../stores/ports/TurnExecutionStore.js';
 
@@ -10,8 +11,11 @@ export async function assertStrictSessionContinuation(input: {
   catId: CatId;
   turnExecutionStore?: Pick<ITurnExecutionStore, 'get'>;
   sessionChainStore?: Pick<ISessionChainStore, 'getActive'>;
+  invocationRecordStore?: Pick<IInvocationRecordStore, 'get'>;
   runtimeSessionId?: string;
   executionFingerprint?: string;
+  /** Admission may save an answer while its question turn is finishing; execution never sets this. */
+  allowRunningSource?: boolean;
 }): Promise<void> {
   const { expected } = input;
   if (!input.turnExecutionStore || !input.sessionChainStore)
@@ -25,10 +29,33 @@ export async function assertStrictSessionContinuation(input: {
     expected.catId !== input.catId
   )
     throw new Error('continuation_unavailable:source_scope_mismatch');
-  if (source.status === 'running' || source.status === 'canceled' || source.status === 'interrupted') {
+  if (expected.sourceParentInvocationId) {
+    const parent = await input.invocationRecordStore?.get(expected.sourceParentInvocationId);
+    if (
+      source.parentInvocationId !== expected.sourceParentInvocationId ||
+      !parent ||
+      parent.userId !== input.userId ||
+      parent.threadId !== input.threadId ||
+      !parent.targetCats.includes(input.catId) ||
+      parent.status === 'canceled' ||
+      parent.status === 'failed' ||
+      parent.actionLeaseCarrier?.kind !== 'none'
+    ) {
+      throw new Error('continuation_unavailable:question_source_unavailable');
+    }
+  }
+  if (
+    (!input.allowRunningSource && source.status === 'running') ||
+    source.status === 'canceled' ||
+    source.status === 'interrupted'
+  ) {
     throw new Error('continuation_unavailable:source_not_continuable');
   }
-  if (source.status !== 'succeeded' && source.status !== 'failed') {
+  if (
+    source.status !== 'succeeded' &&
+    source.status !== 'failed' &&
+    !(input.allowRunningSource && source.status === 'running')
+  ) {
     throw new Error('continuation_unavailable:source_not_terminal');
   }
   const binding = source.sessionBindings?.at(-1);

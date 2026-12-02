@@ -13,6 +13,7 @@ export interface CurationCandidate {
   snoozedUntil?: string | null;
   dismissed?: boolean;
   hidden?: boolean;
+  workspaceSource?: { worktreeId: string; path: string };
 }
 
 export interface CurationCandidates {
@@ -30,6 +31,7 @@ export interface CurationSourcePreview {
 }
 
 export interface PreparedCurationContext {
+  ownerScopeKey?: string;
   prompt: string;
   sources: CurationSourcePreview[];
 }

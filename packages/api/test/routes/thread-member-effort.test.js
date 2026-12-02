@@ -54,9 +54,9 @@ function createMockThreadStore() {
   };
 }
 
-function buildApp(threadStore) {
+function buildApp(threadStore, resolveReasoningLevels = async () => undefined) {
   const app = Fastify();
-  app.register(threadMemberEffortRoutes, { threadStore });
+  app.register(threadMemberEffortRoutes, { threadStore, resolveReasoningLevels });
   return app;
 }
 
@@ -95,9 +95,9 @@ describe('F262 thread member effort routes', () => {
     const stale = body.members.find((row) => row.catId === 'codex');
     assert.ok(stale);
     assert.equal(stale.override, 'ultra');
-    assert.equal(stale.compatibility, 'incompatible');
-    assert.equal(stale.source, 'inherited');
-    assert.notEqual(stale.effective, 'ultra');
+    assert.equal(stale.compatibility, 'unknown');
+    assert.equal(stale.source, 'thread_override');
+    assert.equal(stale.effective, 'ultra');
 
     assert.equal(
       body.members.some((row) => row.catId === 'gemini'),
@@ -131,6 +131,55 @@ describe('F262 thread member effort routes', () => {
     assert.equal(cleared.effective, cleared.inherited);
     assert.equal(cleared.compatibility, 'compatible');
   });
+  it('preserves retained effort during stale, unavailable and unknown model discovery without claiming incompatibility', async () => {
+    for (const freshness of ['stale', 'fallback', 'unknown-model']) {
+      await app.close();
+      threadStore._setEffort(THREAD_ID, 'codex', 'ultra');
+      app = Fastify();
+      app.register(threadMemberEffortRoutes, {
+        threadStore,
+        resolveReasoningCapabilities: async () => ({
+          freshness,
+          ...(freshness === 'stale' ? { levels: ['low', 'high'] } : {}),
+        }),
+      });
+      const response = await app.inject({ url: `/api/threads/${THREAD_ID}/members/effort`, headers: HEADERS });
+      const row = response.json().members.find((member) => member.catId === 'codex');
+      assert.equal(row.optionsFreshness, freshness);
+      assert.equal(row.compatibility, 'unknown');
+      assert.equal(row.effective, 'ultra');
+    }
+  });
+
+  it('uses current CLI capabilities for a newer model without a fixed family whitelist', async () => {
+    await app.close();
+    const previous = process.env.CAT_CODEX_MODEL;
+    process.env.CAT_CODEX_MODEL = 'gpt-6.2-astra';
+    app = buildApp(threadStore, async (model) => (model === 'gpt-6.2-astra' ? ['low', 'high', 'ultra'] : undefined));
+    try {
+      const saved = await app.inject({
+        method: 'PATCH',
+        url: `/api/threads/${THREAD_ID}/members/codex/effort`,
+        headers: HEADERS,
+        payload: { effort: 'ultra' },
+      });
+      assert.equal(saved.statusCode, 200);
+      assert.equal(saved.json().effective, 'ultra');
+      assert.deepEqual(saved.json().options, ['low', 'high', 'ultra']);
+      assert.equal(saved.json().model, 'gpt-6.2-astra');
+      assert.equal(saved.json().optionsSource, 'codex-cli');
+      const rejected = await app.inject({
+        method: 'PATCH',
+        url: `/api/threads/${THREAD_ID}/members/codex/effort`,
+        headers: HEADERS,
+        payload: { effort: 'medium' },
+      });
+      assert.equal(rejected.statusCode, 400);
+    } finally {
+      if (previous === undefined) delete process.env.CAT_CODEX_MODEL;
+      else process.env.CAT_CODEX_MODEL = previous;
+    }
+  });
 
   it('projects options and validates overrides against the runtime-effective model', async () => {
     const previousCodexModel = process.env.CAT_CODEX_MODEL;
@@ -147,6 +196,8 @@ describe('F262 thread member effort routes', () => {
       assert.ok(JSON.parse(upgraded.payload).options.includes('ultra'));
 
       process.env.CAT_CODEX_SOL_MODEL = 'gpt-5.4';
+      await app.close();
+      app = buildApp(threadStore, async () => ['low', 'medium', 'high', 'xhigh']);
       threadStore._setEffort(THREAD_ID, 'codex-sol', 'ultra');
       const downgraded = await app.inject({
         method: 'GET',

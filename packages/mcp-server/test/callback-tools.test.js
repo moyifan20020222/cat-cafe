@@ -82,6 +82,32 @@ describe('MCP Callback Tools', () => {
     assert.equal(capturedOptions.headers['x-callback-token'], 'test-token');
   });
 
+  test('requestUserInput sends a stable question to the dedicated callback without client routing fields', async () => {
+    const { handleRequestUserInput, callbackTools } = await import('../dist/tools/callback-tools.js');
+    const requests = [];
+    globalThis.fetch = async (url, options) => {
+      requests.push({ url, options });
+      return { ok: true, json: async () => ({ status: 'open', messageId: 'q-msg', blockId: 'q-block' }) };
+    };
+    const input = {
+      clientQuestionId: 'environment',
+      question: 'Which environment?',
+      options: [{ id: 'local', label: 'Local' }],
+    };
+    await handleRequestUserInput(input);
+    await handleRequestUserInput(input);
+    assert.equal(
+      callbackTools.some((tool) => tool.name === 'cat_cafe_request_user_input'),
+      true,
+    );
+    assert.equal(requests.length, 2);
+    for (const request of requests) {
+      assert.equal(request.url, 'http://127.0.0.1:1/api/callbacks/request-user-input');
+      assert.deepEqual(JSON.parse(request.options.body), input);
+      assert.equal(request.options.headers['x-invocation-id'], 'test-invocation');
+    }
+  });
+
   test('handlePostMessage rejects an invalid action subjectRef before sending or queueing a callback', async () => {
     const { handlePostMessage } = await import('../dist/tools/callback-tools.js');
     let attempts = 0;

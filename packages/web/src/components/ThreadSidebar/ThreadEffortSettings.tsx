@@ -91,7 +91,7 @@ export function ThreadEffortSettingsContent({ threadId }: ThreadEffortSettingsCo
   return (
     <div className="flex min-h-0 flex-col">
       <div className="border-b border-cafe-subtle px-3 py-2.5">
-        <p className="text-xs font-semibold text-cafe-black">这个对话的思考额度</p>
+        <p className="text-xs font-semibold text-cafe-black">这个对话的思考强度</p>
         <p className="mt-0.5 text-micro text-cafe-muted">
           只覆盖本对话，从下一次回复生效；留空就跟随每只猫自己的默认设置。
         </p>
@@ -166,9 +166,11 @@ function EffortGroup({
               <div className="min-w-0 flex-1">
                 <p className="truncate text-xs font-medium text-cafe-black">{row.displayName}</p>
                 <p className="truncate text-micro text-cafe-muted">@{catId}</p>
+                {row.model && <p className="truncate text-micro text-cafe-muted">{row.model}</p>}
               </div>
               <select
                 data-cat-id={catId}
+                aria-label={`${row.displayName}的思考强度`}
                 value={row.override ?? ''}
                 disabled={savingCatId === catId}
                 onChange={(event) => {
@@ -178,7 +180,11 @@ function EffortGroup({
                 className="max-w-[170px] rounded-lg border border-cafe-subtle bg-cafe-bg px-2 py-1 text-xs text-cafe-black outline-none focus:border-cafe-accent disabled:opacity-60"
               >
                 <option value="">继承（{row.inherited}）</option>
-                {staleOverride && <option value={staleOverride}>{staleOverride}（当前不可用）</option>}
+                {staleOverride && (
+                  <option value={staleOverride}>
+                    {staleOverride}（{row.compatibility === 'unknown' ? '能力待确认' : '当前不可用'}）
+                  </option>
+                )}
                 {row.options.map((option) => (
                   <option key={option} value={option}>
                     {option}
@@ -191,7 +197,21 @@ function EffortGroup({
                 当前模型不支持 {row.override}，暂按 {row.effective} 运行
               </p>
             )}
+            {row.optionsSource && (
+              <p className="mt-1 text-micro text-cafe-muted">
+                {row.optionsFreshness === 'stale'
+                  ? '目录刷新失败，可选强度来自上次缓存'
+                  : row.optionsSource === 'codex-cli'
+                    ? '可选强度来自本机 Codex CLI 目录'
+                    : '可选强度使用维护的兼容档位'}
+              </p>
+            )}
             {saveError === catId && <p className="mt-1 text-micro text-conn-red-text">保存失败，已恢复原设置</p>}
+            {row.compatibility === 'unknown' && row.override && (
+              <p className="mt-1 text-micro text-conn-amber-text">
+                当前无法确认模型能力，继续按已选 {row.effective} 提交，由 CLI 校验。
+              </p>
+            )}
           </div>
         );
       })}
